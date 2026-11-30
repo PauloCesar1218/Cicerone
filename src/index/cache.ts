@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { isMissingFileError, isPathInside } from "../repo/confinement.ts";
+import { isMissingFileError, isPathInside, resolveLinks } from "../repo/confinement.ts";
 import type { RepoRoot } from "../repo/confinement.ts";
 import type { Bm25Index } from "./bm25.ts";
 import type { IndexSettings } from "./settings.ts";
@@ -61,7 +61,8 @@ interface SerializedCache {
 export async function resolveCacheDirectory(root: RepoRoot, override?: string): Promise<string> {
   const base = override || process.env[CACHE_DIR_VARIABLE] || defaultCacheBase();
   const repositoryKey = createHash("sha256").update(root.absolutePath).digest("hex").slice(0, 16);
-  const directory = path.join(await resolveThroughExistingAncestor(path.resolve(base)), repositoryKey);
+  const resolvedBase = await resolveLinks(path.resolve(base));
+  const directory = path.join(resolvedBase.path, repositoryKey);
 
   if (isPathInside(root.absolutePath, directory)) {
     throw new CacheLocationError(
@@ -139,25 +140,6 @@ export async function loadCache(directory: string, root: RepoRoot): Promise<Inde
 function defaultCacheBase(): string {
   const userCache = process.env["XDG_CACHE_HOME"] || path.join(os.homedir(), ".cache");
   return path.join(userCache, APP_NAME);
-}
-
-/**
- * Resolve links simbólicos de um caminho que talvez ainda não exista: resolve o
- * ancestral mais próximo que existe e reanexa o restante.
- */
-async function resolveThroughExistingAncestor(target: string): Promise<string> {
-  const missing: string[] = [];
-  let current = target;
-  for (;;) {
-    try {
-      return path.join(await realpath(current), ...missing);
-    } catch (error) {
-      const parent = path.dirname(current);
-      if (!isMissingFileError(error) || parent === current) throw error;
-      missing.unshift(path.basename(current));
-      current = parent;
-    }
-  }
 }
 
 /** Confere só a estrutura de primeiro nível. O conteúdo é gravado por esta própria ferramenta. */

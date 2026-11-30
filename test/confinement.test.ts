@@ -19,6 +19,11 @@ import type { ConfinementFailure, RepoRoot } from "../src/repo/confinement.ts";
 //       link-interno -> src/a.ts
 //       link-para-fora -> ../segredo.txt
 //       dir-para-fora -> ../repo-vizinho
+//       link-quebrado-fora -> ../nao-existe-fora.txt   (destino não existe)
+//       link-quebrado-dentro -> src/nao-existe.ts      (destino não existe)
+//       cadeia-para-fora -> link-quebrado-fora
+//       laco-a -> laco-b
+//       laco-b -> laco-a
 let base: string;
 let root: RepoRoot;
 
@@ -36,6 +41,11 @@ before(async () => {
   await symlink(path.join("src", "a.ts"), path.join(repo, "link-interno"));
   await symlink(path.join("..", "segredo.txt"), path.join(repo, "link-para-fora"));
   await symlink(path.join("..", "repo-vizinho"), path.join(repo, "dir-para-fora"));
+  await symlink(path.join("..", "nao-existe-fora.txt"), path.join(repo, "link-quebrado-fora"));
+  await symlink(path.join("src", "nao-existe.ts"), path.join(repo, "link-quebrado-dentro"));
+  await symlink("link-quebrado-fora", path.join(repo, "cadeia-para-fora"));
+  await symlink("laco-b", path.join(repo, "laco-a"));
+  await symlink("laco-a", path.join(repo, "laco-b"));
   await symlink("repo", path.join(base, "atalho-repo"));
 
   root = await openRepoRoot(repo);
@@ -106,6 +116,40 @@ describe("confinePath rejeita entradas inválidas", () => {
   test("caminho que atravessa um arquivo como se fosse diretório", async () => {
     await assertRejected("src/a.ts/outro.ts", "not_found");
   });
+
+  test("link quebrado que aponta para dentro da raiz é só um arquivo inexistente", async () => {
+    await assertRejected("link-quebrado-dentro", "not_found");
+  });
+
+  test("laço de links simbólicos é recusado sem travar", async () => {
+    await assertRejected("laco-a", "unreadable");
+  });
+});
+
+// Um caminho que leva para fora da raiz recebe sempre a mesma resposta, exista
+// o destino ou não. Se a resposta mudasse, daria para descobrir quais arquivos
+// existem fora do repositório.
+describe("confinePath não revela o que existe fora da raiz", () => {
+  test("arquivo inexistente atrás de link de diretório para fora", async () => {
+    await assertRejected("dir-para-fora/segredo.txt", "outside_root");
+    await assertRejected("dir-para-fora/nao-existe.txt", "outside_root");
+  });
+
+  test("subpastas inexistentes atrás de link de diretório para fora", async () => {
+    await assertRejected("dir-para-fora/a/b/c.txt", "outside_root");
+  });
+
+  test("caminho que atravessa link para arquivo de fora", async () => {
+    await assertRejected("link-para-fora/qualquer.txt", "outside_root");
+  });
+
+  test("link quebrado que aponta para fora", async () => {
+    await assertRejected("link-quebrado-fora", "outside_root");
+  });
+
+  test("cadeia de links que termina fora", async () => {
+    await assertRejected("cadeia-para-fora", "outside_root");
+  });
 });
 
 describe("confinePath rejeita fugas da raiz", () => {
@@ -117,9 +161,9 @@ describe("confinePath rejeita fugas da raiz", () => {
     await assertRejected("src/../../segredo.txt", "outside_root");
   });
 
-  // Sem a verificação feita só com o texto, a resposta seria "not_found" para
-  // arquivos inexistentes e "outside_root" para os existentes, o que permitiria
-  // descobrir quais arquivos existem fora da raiz.
+  // A resposta não pode ser "not_found" para arquivos inexistentes e
+  // "outside_root" para os existentes: isso permitiria descobrir quais
+  // arquivos existem fora da raiz.
   test("caminho inexistente fora da raiz não revela se o arquivo existe", async () => {
     await assertRejected("../nao-existe.txt", "outside_root");
   });
