@@ -1,0 +1,18 @@
+{
+  "name": "entende-repo",
+  "version": "0.1.0",
+  "description": "Ferramenta local, somente leitura, para entender repositórios com respostas citadas.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"test/**/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^7.0.2"
+  }
+}
