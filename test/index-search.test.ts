@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { IndexUnavailableError } from "../src/index/cache.ts";
-import { buildIndex } from "../src/index/indexer.ts";
+import { buildIndex, ensureIndex } from "../src/index/indexer.ts";
 import { searchIndex } from "../src/index/search.ts";
 import { hashContent } from "../src/index/text.ts";
 import { openRepoRoot } from "../src/repo/confinement.ts";
@@ -106,6 +107,142 @@ describe("buildIndex", () => {
     const { root, cacheDir } = await setup(t);
     await assert.rejects(buildIndex(root, { cacheDir, settings: { maxFiles: 0 } }), RangeError);
     await assert.rejects(buildIndex(root, { cacheDir, settings: { linesPerChunk: 1.5 } }), RangeError);
+  });
+});
+
+describe("ensureIndex", () => {
+  /** Momento em que o índice em uso foi gravado. Só muda quando o índice é refeito. */
+  async function indexedAt(fixture: Fixture): Promise<string> {
+    return (await searchIndex(fixture.root, "linha", { cacheDir: fixture.cacheDir })).indexedAt;
+  }
+
+  /** Espera o bastante para um índice refeito ganhar outro horário de gravação. */
+  const tick = (): Promise<void> => delay(5);
+
+  test("cria o índice na primeira vez e o reaproveita enquanto nada muda", async (t) => {
+    const fixture = await setup(t);
+    const { root, cacheDir } = fixture;
+
+    const first = await ensureIndex(root, { cacheDir });
+    const firstIndexedAt = await indexedAt(fixture);
+    await tick();
+    const second = await ensureIndex(root, { cacheDir });
+
+    assert.equal(first.reused, false);
+    assert.equal(second.reused, true);
+    // O relatório da validação descreve o mesmo índice que o da criação.
+    assert.deepEqual(second.report, first.report);
+    assert.equal(await indexedAt(fixture), firstIndexedAt);
+  });
+
+  test("refaz quando o conteúdo muda, mesmo com o mesmo tamanho e a mesma data", async (t) => {
+    const fixture = await setup(t);
+    const { root, cacheDir } = fixture;
+    const file = path.join(root.absolutePath, "src", "usuario.ts");
+    // Data em segundo inteiro, para poder ser restaurada exatamente depois da alteração.
+    const fixedDate = new Date("2026-01-01T00:00:00Z");
+    await utimes(file, fixedDate, fixedDate);
+    await ensureIndex(root, { cacheDir });
+
+    // "Cliente" tem o mesmo número de letras que "Usuario", e a data do arquivo é restaurada:
+    // só a comparação do conteúdo percebe a mudança.
+    const before = await stat(file);
+    await writeFile(file, USUARIO.replace("Usuario", "Cliente"));
+    await utimes(file, fixedDate, fixedDate);
+    const after = await stat(file);
+    assert.equal(after.size, before.size);
+    assert.equal(after.mtimeMs, before.mtimeMs);
+
+    const result = await ensureIndex(root, { cacheDir });
+
+    assert.equal(result.reused, false);
+    const { hits } = await searchIndex(root, "Cliente", { cacheDir });
+    assert.equal(hits[0]?.path, "src/usuario.ts");
+  });
+
+  test("refaz quando um arquivo é criado", async (t) => {
+    const { root, cacheDir } = await setup(t);
+    await ensureIndex(root, { cacheDir });
+    await writeFile(path.join(root.absolutePath, "src", "novo.ts"), "export const novidade = 1;\n");
+
+    const result = await ensureIndex(root, { cacheDir });
+
+    assert.equal(result.reused, false);
+    assert.equal((await searchIndex(root, "novidade", { cacheDir })).hits[0]?.path, "src/novo.ts");
+  });
+
+  test("refaz quando um arquivo é renomeado sem mudar de conteúdo", async (t) => {
+    const { root, cacheDir } = await setup(t);
+    await ensureIndex(root, { cacheDir });
+    await rename(path.join(root.absolutePath, "src", "usuario.ts"), path.join(root.absolutePath, "src", "usuaria.ts"));
+
+    const result = await ensureIndex(root, { cacheDir });
+
+    assert.equal(result.reused, false);
+    assert.equal((await searchIndex(root, "Usuario", { cacheDir })).hits[0]?.path, "src/usuaria.ts");
+  });
+
+  test("refaz quando um arquivo é apagado", async (t) => {
+    const { root, cacheDir } = await setup(t);
+    await ensureIndex(root, { cacheDir });
+    await rm(path.join(root.absolutePath, "src", "usuario.ts"));
+
+    const result = await ensureIndex(root, { cacheDir });
+
+    assert.equal(result.reused, false);
+    assert.deepEqual(await searchIndex(root, "Usuario", { cacheDir }), {
+      hits: [],
+      staleFiles: [],
+      indexedAt: (await searchIndex(root, "Usuario", { cacheDir })).indexedAt,
+      queryTerms: ["usuario"],
+    });
+  });
+
+  test("refaz quando as configurações de indexação mudam", async (t) => {
+    const { root, cacheDir } = await setup(t);
+    await ensureIndex(root, { cacheDir });
+
+    const changed = await ensureIndex(root, { cacheDir, settings: { linesPerChunk: 10 } });
+    const sameAgain = await ensureIndex(root, { cacheDir, settings: { linesPerChunk: 10 } });
+
+    assert.equal(changed.reused, false);
+    assert.equal(sameAgain.reused, true);
+  });
+
+  test("refaz quando o arquivo de cache está corrompido", async (t) => {
+    const { root, cacheDir } = await setup(t);
+    const { report } = await ensureIndex(root, { cacheDir });
+    await writeFile(report.cacheFile, "{ isto não é JSON");
+
+    const result = await ensureIndex(root, { cacheDir });
+
+    assert.equal(result.reused, false);
+    assert.equal((await searchIndex(root, "calcularJurosCompostos", { cacheDir })).hits.length, 1);
+  });
+
+  test("mudança em arquivo que não entra no índice não o invalida", async (t) => {
+    const fixture = await setup(t);
+    const { root, cacheDir } = fixture;
+    await ensureIndex(root, { cacheDir });
+    const firstIndexedAt = await indexedAt(fixture);
+    await tick();
+
+    await writeFile(path.join(root.absolutePath, ".env"), "SENHA_SUPERSECRETA=outra\n");
+    await writeFile(path.join(root.absolutePath, "imagem.bin"), new Uint8Array([0x00, 0x01, 0x02]));
+    const result = await ensureIndex(root, { cacheDir });
+
+    assert.equal(result.reused, true);
+    assert.equal(await indexedAt(fixture), firstIndexedAt);
+  });
+
+  test("não altera nada no repositório, nem ao criar nem ao validar", async (t) => {
+    const { root, cacheDir } = await setup(t);
+    const before = await snapshot(root.absolutePath);
+
+    await ensureIndex(root, { cacheDir });
+    await ensureIndex(root, { cacheDir });
+
+    assert.deepEqual(await snapshot(root.absolutePath), before);
   });
 });
 

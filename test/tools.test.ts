@@ -1,0 +1,317 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+import { describe, test } from "node:test";
+import type { TestContext } from "node:test";
+
+import { buildIndex } from "../src/index/indexer.ts";
+import { openRepoRoot } from "../src/repo/confinement.ts";
+import { createToolContext } from "../src/tools/context.ts";
+import type { ToolContext } from "../src/tools/context.ts";
+import { grepTool, MAX_PATTERN_CHARS } from "../src/tools/grep.ts";
+import { listTool } from "../src/tools/list.ts";
+import { MAX_RESULT_CHARS } from "../src/tools/output.ts";
+import { MAX_READ_LINES, readTool } from "../src/tools/read.ts";
+import { searchTool } from "../src/tools/search.ts";
+import { makeTempDir, numberedLines, snapshot, writeTree } from "./helpers.ts";
+
+const APP = numberedLines(250, {
+  12: "export function abrirConta(titular: string) {",
+  13: "  return criarConta(titular);",
+  90: "const LIMITE_DIARIO = 1000;",
+});
+
+/** Repositório de exemplo, sem Git, e um contexto com limite de tempo curto para o grep. */
+async function setup(t: TestContext): Promise<{ context: ToolContext; base: string }> {
+  const base = await makeTempDir(t);
+  const repo = path.join(base, "repo");
+  await mkdir(repo);
+  await writeTree(repo, {
+    "src/app.ts": APP,
+    "src/util/texto.ts": "export function maiusculas(valor: string) {\n  return valor.toUpperCase();\n}\n",
+    "docs/guia.md": "# Guia\n\nPara abrir uma conta use abrirConta.\n",
+    "largo.txt": numberedLines(MAX_READ_LINES, {}).replaceAll("// linha", "x".repeat(300)),
+    // Uma linha que faz a expressão (a+)+$ demorar um tempo exponencial.
+    "armadilha.txt": `${"a".repeat(40)}!\n`,
+    "imagem.bin": new Uint8Array([0x89, 0x50, 0x00, 0x01]),
+    ".env": "SENHA_SUPERSECRETA=abc123\n",
+    "node_modules/pacote/index.js": "module.exports = 'abrirConta';\n",
+  });
+  const root = await openRepoRoot(repo);
+  const context = createToolContext(root, { cacheDir: path.join(base, "cache"), grepTimeoutMs: 400 });
+  return { context, base };
+}
+
+describe("ferramenta list", () => {
+  test("mostra pastas com contagem e arquivos, sem segredos nem pastas ignoradas", async (t) => {
+    const { context } = await setup(t);
+    const output = await listTool(context, {});
+
+    assert.equal(output.isError, false);
+    assert.deepEqual(output.text.split("\n"), [
+      "Conteúdo de .: 2 pasta(s) e 3 arquivo(s).",
+      "docs/  (1 arquivo(s))",
+      "src/  (2 arquivo(s))",
+      "armadilha.txt",
+      "imagem.bin",
+      "largo.txt",
+    ]);
+    assert.deepEqual(output.evidence, []);
+  });
+
+  test("lista uma subpasta com caminhos relativos à raiz", async (t) => {
+    const { context } = await setup(t);
+    const output = await listTool(context, { directory: "./src/" });
+
+    assert.deepEqual(output.text.split("\n"), [
+      "Conteúdo de src: 1 pasta(s) e 1 arquivo(s).",
+      "src/util/  (1 arquivo(s))",
+      "src/app.ts",
+    ]);
+  });
+
+  for (const directory of ["..", "src/../..", "/etc", "nao-existe", "node_modules", "src/app.ts"]) {
+    test(`pasta indisponível: ${directory}`, async (t) => {
+      const { context } = await setup(t);
+      const output = await listTool(context, { directory });
+      assert.equal(output.isError, true);
+      assert.match(output.text, /^Caminho indisponível/);
+    });
+  }
+});
+
+describe("ferramenta read", () => {
+  test("devolve as linhas pedidas, numeradas, e as registra como evidência", async (t) => {
+    const { context } = await setup(t);
+    const output = await readTool(context, { path: "src/app.ts", start_line: 11, end_line: 13 });
+
+    assert.equal(output.isError, false);
+    assert.deepEqual(output.text.split("\n"), [
+      "src/app.ts, linhas 11-13 de 250",
+      "11 | // linha 11",
+      "12 | export function abrirConta(titular: string) {",
+      "13 |   return criarConta(titular);",
+    ]);
+    assert.deepEqual(output.evidence, [{ path: "src/app.ts", startLine: 11, endLine: 13 }]);
+  });
+
+  test("sem intervalo, lê do início até o limite de linhas e diz como continuar", async (t) => {
+    const { context } = await setup(t);
+    const output = await readTool(context, { path: "src/app.ts" });
+
+    assert.deepEqual(output.evidence, [{ path: "src/app.ts", startLine: 1, endLine: MAX_READ_LINES }]);
+    assert.match(output.text, new RegExp(`Para continuar, peça start_line=${MAX_READ_LINES + 1}\\.`));
+  });
+
+  test("corta por tamanho em uma linha inteira, e a evidência cobre só o que foi mostrado", async (t) => {
+    const { context } = await setup(t);
+    const output = await readTool(context, { path: "largo.txt" });
+
+    assert.ok(output.text.length <= MAX_RESULT_CHARS);
+    const [range] = output.evidence;
+    assert.ok(range !== undefined && range.endLine < MAX_READ_LINES);
+    // A última linha mostrada é exatamente a última linha registrada como evidência.
+    const shownNumbers = output.text
+      .split("\n")
+      .map((line) => /^(\d+) \| /.exec(line)?.[1])
+      .filter((value) => value !== undefined)
+      .map(Number);
+    assert.equal(shownNumbers.at(-1), range.endLine);
+    assert.equal(shownNumbers.length, range.endLine);
+    assert.match(output.text, new RegExp(`peça start_line=${range.endLine + 1}\\.`));
+  });
+
+  test("linha inicial além do fim do arquivo é erro", async (t) => {
+    const { context } = await setup(t);
+    const output = await readTool(context, { path: "docs/guia.md", start_line: 99 });
+    assert.equal(output.isError, true);
+    assert.match(output.text, /tem 3 linha\(s\); a linha 99 não existe/);
+  });
+
+  test("intervalo invertido é erro", async (t) => {
+    const { context } = await setup(t);
+    const output = await readTool(context, { path: "src/app.ts", start_line: 20, end_line: 10 });
+    assert.equal(output.isError, true);
+  });
+
+  test("arquivo binário é erro", async (t) => {
+    const { context } = await setup(t);
+    const output = await readTool(context, { path: "imagem.bin" });
+    assert.equal(output.isError, true);
+    assert.match(output.text, /não é um arquivo de texto/);
+  });
+
+  test("segredo, pasta ignorada, caminho de fora e inexistente recebem a mesma resposta", async (t) => {
+    const { context, base } = await setup(t);
+    const requests = [".env", "node_modules/pacote/index.js", "../cache", path.join(base, "repo", "src", "app.ts"), "nao-existe.ts"];
+
+    const answers = new Set<string>();
+    for (const requested of requests) {
+      const output = await readTool(context, { path: requested });
+      assert.equal(output.isError, true, requested);
+      assert.deepEqual(output.evidence, []);
+      answers.add(output.text.replace(requested, "<caminho>"));
+    }
+    assert.equal(answers.size, 1);
+  });
+});
+
+describe("ferramenta grep", () => {
+  test("devolve caminho, linha e texto, e registra cada linha como evidência", async (t) => {
+    const { context } = await setup(t);
+    const output = await grepTool(context, { pattern: "abrirConta|criarConta" });
+
+    assert.equal(output.isError, false);
+    assert.deepEqual(output.text.split("\n"), [
+      "docs/guia.md:3: Para abrir uma conta use abrirConta.",
+      "src/app.ts:12: export function abrirConta(titular: string) {",
+      "src/app.ts:13:   return criarConta(titular);",
+    ]);
+    assert.deepEqual(output.evidence, [
+      { path: "docs/guia.md", startLine: 3, endLine: 3 },
+      { path: "src/app.ts", startLine: 12, endLine: 13 },
+    ]);
+  });
+
+  test("aceita expressão regular", async (t) => {
+    const { context } = await setup(t);
+    const output = await grepTool(context, { pattern: "^const [A-Z_]+ = \\d+;$" });
+    assert.deepEqual(output.text.split("\n"), ["src/app.ts:90: const LIMITE_DIARIO = 1000;"]);
+  });
+
+  test("diferencia maiúsculas por padrão e ignora quando pedido", async (t) => {
+    const { context } = await setup(t);
+    const strict = await grepTool(context, { pattern: "limite_diario" });
+    const relaxed = await grepTool(context, { pattern: "limite_diario", ignore_case: true });
+
+    assert.match(strict.text, /^Nenhuma linha encontrada/);
+    assert.equal(strict.isError, false);
+    assert.match(relaxed.text, /src\/app\.ts:90:/);
+  });
+
+  test("restringe a busca a uma pasta ou a um arquivo", async (t) => {
+    const { context } = await setup(t);
+    const inDocs = await grepTool(context, { pattern: "abrirConta", path: "docs" });
+    const inFile = await grepTool(context, { pattern: "abrirConta", path: "src/app.ts" });
+
+    assert.deepEqual(inDocs.text.split("\n"), ["docs/guia.md:3: Para abrir uma conta use abrirConta."]);
+    assert.deepEqual(inFile.text.split("\n"), ["src/app.ts:12: export function abrirConta(titular: string) {"]);
+  });
+
+  test("não procura em arquivos de segredo nem em pastas ignoradas", async (t) => {
+    const { context } = await setup(t);
+    const secret = await grepTool(context, { pattern: "SENHA_SUPERSECRETA" });
+    const ignored = await grepTool(context, { pattern: "module\\.exports" });
+
+    assert.match(secret.text, /^Nenhuma linha encontrada/);
+    assert.match(ignored.text, /^Nenhuma linha encontrada/);
+  });
+
+  test("corta resultados longos e avisa que há mais", async (t) => {
+    const { context } = await setup(t);
+    const output = await grepTool(context, { pattern: "linha", path: "src/app.ts" });
+
+    assert.ok(output.text.length <= MAX_RESULT_CHARS);
+    assert.match(output.text, /Há mais linhas além das mostradas/);
+  });
+
+  test("expressão regular inválida é erro, sem iniciar a busca", async (t) => {
+    const { context } = await setup(t);
+    const output = await grepTool(context, { pattern: "(sem fechar" });
+    assert.equal(output.isError, true);
+    assert.match(output.text, /^Expressão regular inválida/);
+  });
+
+  test("padrão longo demais é erro", async (t) => {
+    const { context } = await setup(t);
+    const output = await grepTool(context, { pattern: "a".repeat(MAX_PATTERN_CHARS + 1) });
+    assert.equal(output.isError, true);
+  });
+
+  test("caminho de fora ou inexistente é indisponível", async (t) => {
+    const { context } = await setup(t);
+    for (const requested of ["..", "/etc", "nao-existe"]) {
+      const output = await grepTool(context, { pattern: "x", path: requested });
+      assert.match(output.text, /^Caminho indisponível/, requested);
+    }
+  });
+
+  test("expressão que trava é interrompida por tempo, e a ferramenta continua funcionando", { timeout: 5000 }, async (t) => {
+    const { context } = await setup(t);
+    const started = Date.now();
+    const stuck = await grepTool(context, { pattern: "(a+)+$", path: "armadilha.txt" });
+    const elapsed = Date.now() - started;
+
+    assert.equal(stuck.isError, true);
+    assert.match(stuck.text, /passou do limite de 400 ms e foi interrompida/);
+    assert.ok(elapsed < 3000, `levou ${elapsed} ms`);
+
+    const after = await grepTool(context, { pattern: "LIMITE_DIARIO" });
+    assert.match(after.text, /src\/app\.ts:90:/);
+  });
+});
+
+describe("ferramenta search", () => {
+  test("devolve trechos com linhas de amostra, que valem como evidência", async (t) => {
+    const { context } = await setup(t);
+    await buildIndex(context.root, { cacheDir: context.cacheDir });
+    const output = await searchTool(context, { query: "abrirConta" });
+
+    assert.equal(output.isError, false);
+    // O trecho curto da documentação fica acima do trecho longo do código: o BM25
+    // favorece trechos menores quando o termo aparece o mesmo número de vezes.
+    assert.deepEqual(
+      output.text.split("\n").map((line) => line.replace(/\(pontuação \d+\.\d\d\)/, "(pontuação)")),
+      [
+        "docs/guia.md:1-3  (pontuação)",
+        "    3 | Para abrir uma conta use abrirConta.",
+        "src/app.ts:1-40  (pontuação)",
+        "    12 | export function abrirConta(titular: string) {",
+        "    13 | return criarConta(titular);",
+      ],
+    );
+    assert.deepEqual(output.evidence, [
+      { path: "docs/guia.md", startLine: 3, endLine: 3 },
+      { path: "src/app.ts", startLine: 12, endLine: 13 },
+    ]);
+  });
+
+  test("respeita a quantidade máxima de trechos", async (t) => {
+    const { context } = await setup(t);
+    await buildIndex(context.root, { cacheDir: context.cacheDir });
+    const output = await searchTool(context, { query: "abrirConta", limit: 1 });
+
+    assert.equal(output.text.split("\n").filter((line) => /^\S+:\d+-\d+ /.test(line)).length, 1);
+  });
+
+  test("sem resultado não é erro e não gera evidência", async (t) => {
+    const { context } = await setup(t);
+    await buildIndex(context.root, { cacheDir: context.cacheDir });
+    const output = await searchTool(context, { query: "kubernetes" });
+
+    assert.deepEqual(output, { text: 'Nenhum trecho encontrado para "kubernetes".', evidence: [], isError: false });
+  });
+
+  test("sem índice, devolve erro que orienta a indexar", async (t) => {
+    const { context } = await setup(t);
+    const output = await searchTool(context, { query: "abrirConta" });
+    assert.equal(output.isError, true);
+    assert.match(output.text, /Índice não encontrado/);
+  });
+});
+
+describe("todas as ferramentas", () => {
+  test("não alteram nada no repositório", { timeout: 5000 }, async (t) => {
+    const { context } = await setup(t);
+    const before = await snapshot(context.root.absolutePath);
+
+    await buildIndex(context.root, { cacheDir: context.cacheDir });
+    await listTool(context, {});
+    await readTool(context, { path: "src/app.ts" });
+    await grepTool(context, { pattern: "abrirConta" });
+    await grepTool(context, { pattern: "(a+)+$", path: "armadilha.txt" });
+    await searchTool(context, { query: "abrirConta" });
+
+    assert.deepEqual(await snapshot(context.root.absolutePath), before);
+  });
+});

@@ -85,6 +85,22 @@ export async function searchIndex(
   return { hits, staleFiles: [...staleFiles].sort(), indexedAt: cache.createdAt, queryTerms };
 }
 
+/** Primeiras linhas de um trecho que contêm algum termo da consulta, com o número de cada uma. */
+export function matchingLines(
+  hit: SearchHit,
+  terms: ReadonlySet<string>,
+  max: number,
+): { readonly line: number; readonly text: string }[] {
+  const matches: { line: number; text: string }[] = [];
+  for (const [offset, text] of hit.lines.entries()) {
+    if (matches.length >= max) break;
+    if (tokenize(text).some((token) => terms.has(token))) {
+      matches.push({ line: hit.startLine + offset, text });
+    }
+  }
+  return matches;
+}
+
 /** Lê as linhas atuais do arquivo, ou `undefined` se ele mudou, sumiu ou saiu do repositório. */
 async function readUnchangedLines(
   root: RepoRoot,

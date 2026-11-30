@@ -6,7 +6,7 @@ import type { TestContext } from "node:test";
 
 /** Cria um diretório temporário que é apagado quando o teste termina. */
 export async function makeTempDir(t: TestContext): Promise<string> {
-  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "entende-repo-")));
+  const directory = await realpath(await mkdtemp(path.join(os.tmpdir(), "cicerone-")));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }

@@ -8,10 +8,19 @@ import type { RepoRoot } from "../repo/confinement.ts";
 import type { Bm25Index } from "./bm25.ts";
 import type { IndexSettings } from "./settings.ts";
 
-export const APP_NAME = "entende-repo";
+export const APP_NAME = "cicerone";
+/**
+ * Versão do formato e do conteúdo do índice. Deve aumentar sempre que mudar a
+ * forma de dividir o texto em trechos ou em termos: um índice de outra versão
+ * nunca é reaproveitado.
+ */
 export const CACHE_VERSION = 1;
 const CACHE_FILE_NAME = "index.json";
-const CACHE_DIR_VARIABLE = "ENTENDE_REPO_CACHE_DIR";
+
+export function cacheFilePath(directory: string): string {
+  return path.join(directory, CACHE_FILE_NAME);
+}
+const CACHE_DIR_VARIABLE = "CICERONE_CACHE_DIR";
 
 export interface IndexedFile {
   readonly path: string;
@@ -84,7 +93,7 @@ export async function saveCache(directory: string, root: RepoRoot, cache: IndexC
   };
 
   await mkdir(directory, { recursive: true });
-  const target = path.join(directory, CACHE_FILE_NAME);
+  const target = cacheFilePath(directory);
   // Grava em arquivo temporário e renomeia: uma busca simultânea nunca lê um arquivo pela metade.
   const temporary = `${target}.${process.pid}.tmp`;
   await writeFile(temporary, JSON.stringify(serialized));
@@ -95,7 +104,7 @@ export async function saveCache(directory: string, root: RepoRoot, cache: IndexC
 export async function loadCache(directory: string, root: RepoRoot): Promise<IndexCache> {
   let raw: string;
   try {
-    raw = await readFile(path.join(directory, CACHE_FILE_NAME), "utf8");
+    raw = await readFile(cacheFilePath(directory), "utf8");
   } catch (error) {
     if (isMissingFileError(error)) {
       throw new IndexUnavailableError("Índice não encontrado. Execute `index` antes de `search`.");
