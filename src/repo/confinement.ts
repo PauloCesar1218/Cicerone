@@ -60,7 +60,7 @@ export async function confinePath(root: RepoRoot, requested: string): Promise<Co
 
   // Primeira verificação, só com o texto: barra "../" antes de tocar no disco.
   const lexical = path.resolve(root.absolutePath, requested);
-  if (!isInside(root.absolutePath, lexical)) return failure("outside_root");
+  if (!isPathInside(root.absolutePath, lexical)) return failure("outside_root");
 
   // Segunda verificação, com links simbólicos resolvidos: barra um link que
   // está dentro do repositório mas aponta para fora dele.
@@ -68,9 +68,9 @@ export async function confinePath(root: RepoRoot, requested: string): Promise<Co
   try {
     real = await realpath(lexical);
   } catch (error) {
-    return failure(isMissing(error) ? "not_found" : "unreadable");
+    return failure(isMissingFileError(error) ? "not_found" : "unreadable");
   }
-  if (!isInside(root.absolutePath, real)) return failure("outside_root");
+  if (!isPathInside(root.absolutePath, real)) return failure("outside_root");
 
   const relative = path.relative(root.absolutePath, real);
   return {
@@ -84,7 +84,8 @@ function failure(reason: ConfinementFailure): ConfinedPath {
   return { ok: false, reason };
 }
 
-function isInside(rootPath: string, candidate: string): boolean {
+/** Diz se `candidate` é a própria raiz ou está abaixo dela. Compara só o texto dos caminhos. */
+export function isPathInside(rootPath: string, candidate: string): boolean {
   const relative = path.relative(rootPath, candidate);
   if (relative === "") return true;
   // Compara o segmento inteiro: um arquivo chamado "..notas.txt" é válido.
@@ -92,7 +93,7 @@ function isInside(rootPath: string, candidate: string): boolean {
   return !path.isAbsolute(relative);
 }
 
-function isMissing(error: unknown): boolean {
+export function isMissingFileError(error: unknown): boolean {
   if (!(error instanceof Error) || !("code" in error)) return false;
   return error.code === "ENOENT" || error.code === "ENOTDIR";
 }
