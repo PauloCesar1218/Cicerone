@@ -989,3 +989,9 @@ A IA redigiu `docs/relatorio-tecnico.md`, com cerca de 110 linhas, só a partir 
 **Pedido de commit e envio (literal):**
 
 > commit and push
+
+**Ajustes pedidos depois (literal):**
+
+> yes to all - generate the PDF version too
+
+Resposta a duas ofertas da IA: trocar os links relativos do relatório por links completos do GitHub, para funcionarem fora do repositório, e gerar uma versão em PDF. A IA também transformou o cabeçalho do relatório em lista, porque o GitHub juntava as quatro linhas em um único parágrafo. O PDF é gerado do mesmo Markdown e fica só na pasta de entrega do desenvolvedor, fora do repositório.

@@ -1,9 +1,10 @@
 # Relatório técnico: Cicerone
 
-**Autor:** Paulo Cesar Alves da Silva Junior · **Modalidade B** (projeto prático) · 30/11/2026
-**Repositório:** https://github.com/PauloCesar1218/Cicerone
-**IA usada no desenvolvimento:** Claude Code (modelos Claude Fable 5.2 e Claude Opus 5.5)
-**Evidência completa:** [`docs/registro-ia.md`](registro-ia.md). Este relatório foi redigido com auxílio do Claude Code a partir desse registro.
+- **Autor:** Paulo Cesar Alves da Silva Junior
+- **Modalidade:** B (projeto prático) · 30/11/2026
+- **Repositório:** https://github.com/PauloCesar1218/Cicerone
+- **IA usada no desenvolvimento:** Claude Code (modelos Claude Fable 5.2 e Claude Opus 5.5)
+- **Evidência completa:** [`docs/registro-ia.md`](https://github.com/PauloCesar1218/Cicerone/blob/main/docs/registro-ia.md). Este relatório foi redigido com auxílio do Claude Code a partir desse registro.
 
 ## 1. O projeto
 
@@ -107,4 +108,4 @@ Erros que a própria IA encontrou e registrou: testes que gravaram cache na minh
 - Diffs do Prompt 6 e das correções do Prompt 5: não revisados individualmente.
 - Um link físico (hard link) para fora do repositório ainda passa pela conferência. Windows não foi testado.
 
-Lista completa: [`docs/limites-e-pendencias.md`](limites-e-pendencias.md).
+Lista completa: [`docs/limites-e-pendencias.md`](https://github.com/PauloCesar1218/Cicerone/blob/main/docs/limites-e-pendencias.md).
