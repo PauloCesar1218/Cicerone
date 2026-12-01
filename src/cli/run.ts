@@ -3,6 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, parseEnv } from "node:util";
 
+import { MIN_VERIFIED_COVERAGE_PERCENT } from "../agent/answer.ts";
+import type { CheckedCitation, CheckedClaim, CitationState } from "../agent/answer.ts";
 import type { AgentLimits } from "../agent/limits.ts";
 import { runAgent } from "../agent/loop.ts";
 import type { AgentRun, CallStatus } from "../agent/loop.ts";
@@ -327,6 +329,13 @@ const CALL_STATUS_LABELS: Readonly<Record<CallStatus, string>> = {
 
 const MAX_INPUT_PREVIEW = 120;
 
+/** Ordem em que os estados aparecem na saída. Cada citação vem sob o rótulo do seu estado. */
+const CITATION_STATES: readonly { readonly state: CitationState; readonly label: string }[] = [
+  { state: "verified", label: "verificada" },
+  { state: "not_read", label: "não lida" },
+  { state: "invalid", label: "inválida" },
+];
+
 function printAgentRun(question: string, run: AgentRun, output: Output): void {
   const { outcome } = run;
   output.out(`Pergunta: ${question}`);
@@ -336,21 +345,40 @@ function printAgentRun(question: string, run: AgentRun, output: Output): void {
     output.out("Resposta:");
     outcome.claims.forEach((claim, position) => {
       output.out(`${position + 1}. ${claim.text}`);
-      output.out(`   Fontes: ${claim.citations.map(formatCitation).join("; ")}`);
+      printCitations(claim, output);
     });
   } else {
     output.out(`Abstenção: ${outcome.reason}`);
   }
 
-  if (outcome.rejected.length > 0) {
+  if (outcome.discarded.length > 0) {
     output.out("");
-    output.out(`Citações descartadas na conferência: ${outcome.rejected.length}`);
-    for (const rejected of outcome.rejected) {
-      const problem =
-        rejected.problem === "not_shown" ? "linhas não mostradas ao modelo" : "intervalo de linhas invertido";
-      output.out(`  - ${formatCitation(rejected.citation)} (${problem}), em: ${rejected.claim}`);
+    output.out(`Afirmações descartadas por não terem citação verificada: ${outcome.discarded.length}`);
+    for (const claim of outcome.discarded) {
+      output.out(`- ${claim.text}`);
+      printCitations(claim, output);
     }
   }
+
+  const citations = [...(outcome.kind === "answer" ? outcome.claims : []), ...outcome.discarded].flatMap(
+    (claim) => claim.citations,
+  );
+  if (citations.length > 0) {
+    const counts = CITATION_STATES.map(({ state, label }) => {
+      const count = citations.filter((citation) => citation.state === state).length;
+      return `${count} ${label}${count === 1 ? "" : "s"}`;
+    });
+    output.out("");
+    output.out(
+      `Citações: ${counts.join(", ")}. ` +
+        `Verificada: arquivo e linhas existem no disco e pelo menos ${MIN_VERIFIED_COVERAGE_PERCENT}% das linhas citadas foram entregues ao modelo.`,
+    );
+  }
+
+  const deliveredLines = run.delivered.reduce((sum, range) => sum + range.endLine - range.startLine + 1, 0);
+  const deliveredFiles = new Set(run.delivered.map((range) => range.path)).size;
+  output.out("");
+  output.out(`Livro de evidências: ${deliveredLines} linha(s) entregue(s) ao modelo, em ${deliveredFiles} arquivo(s).`);
 
   output.out("");
   output.out("Consultas feitas pelo modelo:");
@@ -368,6 +396,31 @@ function printAgentRun(question: string, run: AgentRun, output: Output): void {
     `Rodadas: ${run.steps.length} de ${run.limits.maxSteps} | ` +
       `Tokens: ${run.usage.inputTokens} de entrada, ${run.usage.outputTokens} de saída`,
   );
+}
+
+/** Mostra as citações de uma afirmação separadas por estado: verificadas, não lidas e inválidas. */
+function printCitations(claim: CheckedClaim, output: Output): void {
+  if (claim.citations.length === 0) output.out("   sem citações");
+  for (const { state, label } of CITATION_STATES) {
+    for (const citation of claim.citations.filter((candidate) => candidate.state === state)) {
+      output.out(`   ${label}: ${formatCitation(citation)} (${citationDetail(citation)})`);
+    }
+  }
+}
+
+function citationDetail(citation: CheckedCitation): string {
+  switch (citation.invalidReason) {
+    case "inverted_range":
+      return "intervalo de linhas invertido";
+    case "file_unavailable":
+      return "arquivo inexistente ou indisponível";
+    case "lines_out_of_range":
+      return `o arquivo tem ${citation.fileLineCount ?? 0} linha(s)`;
+    case "check_failed":
+      return "não foi possível conferir o arquivo no disco";
+    case undefined:
+      return `${citation.deliveredLines} de ${citation.citedLines} linha(s) entregue(s) ao modelo`;
+  }
 }
 
 function formatCitation(citation: EvidenceRange): string {

@@ -51,13 +51,12 @@ interface AskResult {
   readonly environment: Observed;
 }
 
-/** Roda o comando com um modelo falso. `toolRoot` é a pasta que o comando trata como a do Cicerone. */
-async function askWith(
+/** Roda o comando com o modelo falso dado. `toolRoot` é a pasta que o comando trata como a do Cicerone. */
+async function runAsk(
+  model: ScriptedModel,
   toolRoot: string | undefined,
-  script: readonly ModelTurn[],
-  ...argv: string[]
+  argv: readonly string[],
 ): Promise<AskResult> {
-  const model = new ScriptedModel(script);
   let environment: Observed = {};
   const dependencies: Dependencies = {
     createModel: async () => {
@@ -73,12 +72,16 @@ async function askWith(
   return { code, out: out.join("\n"), err: err.join("\n"), model, environment };
 }
 
+function askWith(toolRoot: string | undefined, script: readonly ModelTurn[], ...argv: string[]): Promise<AskResult> {
+  return runAsk(new ScriptedModel(script), toolRoot, argv);
+}
+
 function ask(script: readonly ModelTurn[], ...argv: string[]): Promise<AskResult> {
   return askWith(undefined, script, ...argv);
 }
 
 describe("comando ask", () => {
-  test("responde com fontes conferidas e mostra as consultas feitas", async (t) => {
+  test("mostra a resposta com as citações separadas em verificada, não lida e inválida", async (t) => {
     const { repo, cacheDir } = await setup(t);
     const before = await snapshot(repo);
 
@@ -93,9 +96,15 @@ describe("comando ask", () => {
               {
                 text: "Os juros compostos são calculados em calcularJurosCompostos.",
                 citations: [
-                  { path: "src/pagamento.ts", start_line: 45, end_line: 45 },
+                  { path: "nao-existe.ts", start_line: 1, end_line: 3 },
                   { path: "README.md", start_line: 1, end_line: 1 },
+                  { path: "src/pagamento.ts", start_line: 45, end_line: 45 },
+                  { path: "src/pagamento.ts", start_line: 58, end_line: 70 },
                 ],
+              },
+              {
+                text: "O projeto é só um exemplo.",
+                citations: [{ path: "README.md", start_line: 1, end_line: 1 }],
               },
             ],
           }),
@@ -111,15 +120,80 @@ describe("comando ask", () => {
 
     assert.equal(result.err, "");
     assert.equal(result.code, 0);
-    assert.match(result.out, /^Pergunta: Onde os juros são calculados\?/);
-    assert.match(result.out, /Resposta:\n1\. Os juros compostos são calculados em calcularJurosCompostos\./);
-    assert.match(result.out, / {3}Fontes: src\/pagamento\.ts:45-45\n/);
-    // O README nunca foi lido nesta execução, então a citação dele é descartada.
-    assert.match(result.out, /Citações descartadas na conferência: 1\n {2}- README\.md:1-1 \(linhas não mostradas ao modelo\)/);
+    // O README existe, mas nunca foi lido; o arquivo de pagamento tem 60 linhas.
+    assert.deepEqual(result.out.split("\n").slice(0, 16), [
+      "Pergunta: Onde os juros são calculados?",
+      "",
+      "Resposta:",
+      "1. Os juros compostos são calculados em calcularJurosCompostos.",
+      "   verificada: src/pagamento.ts:45-45 (1 de 1 linha(s) entregue(s) ao modelo)",
+      "   não lida: README.md:1-1 (0 de 1 linha(s) entregue(s) ao modelo)",
+      "   inválida: nao-existe.ts:1-3 (arquivo inexistente ou indisponível)",
+      "   inválida: src/pagamento.ts:58-70 (o arquivo tem 60 linha(s))",
+      "",
+      "Afirmações descartadas por não terem citação verificada: 1",
+      "- O projeto é só um exemplo.",
+      "   não lida: README.md:1-1 (0 de 1 linha(s) entregue(s) ao modelo)",
+      "",
+      "Citações: 1 verificada, 2 não lidas, 2 inválidas. Verificada: arquivo e linhas existem no disco e pelo menos 80% das linhas citadas foram entregues ao modelo.",
+      "",
+      "Livro de evidências: 3 linha(s) entregue(s) ao modelo, em 1 arquivo(s).",
+    ]);
     assert.match(result.out, /Rodada 1: search \{"query":"calcularJurosCompostos"\} \[executada\]/);
     assert.match(result.out, /Rodada 3: responder .* \[resposta final\]/);
     assert.match(result.out, /Rodadas: 3 de 8 \| Tokens: 300 de entrada, 60 de saída$/);
     assert.deepEqual(await snapshot(repo), before);
+  });
+
+  test("com o servidor real, 80% das linhas lidas verifica a citação e menos que isso não", async (t) => {
+    const { repo, cacheDir } = await setup(t);
+    const result = await ask(
+      [
+        // Oito linhas entregues: 41 a 48.
+        turn([toolUse("c1", "read", { path: "src/pagamento.ts", start_line: 41, end_line: 48 })]),
+        turn([
+          answer("c2", {
+            abstain: false,
+            claims: [
+              { text: "Dez linhas citadas.", citations: [{ path: "src/pagamento.ts", start_line: 41, end_line: 50 }] },
+              { text: "Onze linhas citadas.", citations: [{ path: "src/pagamento.ts", start_line: 41, end_line: 51 }] },
+            ],
+          }),
+        ]),
+      ],
+      "ask",
+      repo,
+      "pergunta",
+      "--cache-dir",
+      cacheDir,
+    );
+
+    assert.match(result.out, / {3}verificada: src\/pagamento\.ts:41-50 \(8 de 10 linha\(s\) entregue\(s\) ao modelo\)/);
+    assert.match(result.out, / {3}não lida: src\/pagamento\.ts:41-51 \(8 de 11 linha\(s\) entregue\(s\) ao modelo\)/);
+  });
+
+  test("a validação olha o disco depois da resposta: linhas lidas que deixaram de existir são inválidas", async (t) => {
+    const { repo, cacheDir } = await setup(t);
+    const model = new ScriptedModel([
+      turn([toolUse("c1", "read", { path: "src/pagamento.ts", start_line: 40, end_line: 50 })]),
+      turn([
+        answer("c2", {
+          abstain: false,
+          claims: [{ text: "Afirmação.", citations: [{ path: "src/pagamento.ts", start_line: 45, end_line: 45 }] }],
+        }),
+      ]),
+    ]);
+    // Entre a leitura e a resposta, o arquivo é encurtado para 10 linhas.
+    model.beforeTurn = async (turnNumber) => {
+      if (turnNumber === 2) await writeFile(path.join(repo, "src", "pagamento.ts"), numberedLines(10));
+    };
+
+    const result = await runAsk(model, undefined, ["ask", repo, "pergunta", "--cache-dir", cacheDir]);
+
+    assert.match(result.out, /^Abstenção: Nenhuma afirmação da resposta tinha citação verificada\./m);
+    assert.match(result.out, / {3}inválida: src\/pagamento\.ts:45-45 \(o arquivo tem 10 linha\(s\)\)/);
+    // A linha consta no livro de evidências, mas isso não basta.
+    assert.match(result.out, /Livro de evidências: 11 linha\(s\) entregue\(s\) ao modelo/);
   });
 
   test("o modelo recebe os resultados reais das ferramentas do servidor", async (t) => {
@@ -197,11 +271,14 @@ describe("comando ask", () => {
     assert.equal(result.model.requests.length, 0);
   });
 
-  test("uso incorreto devolve código 2 e a ajuda", async () => {
+  test("uso incorreto devolve código 2 e a ajuda", async (t) => {
+    // Repositório e cache temporários mesmo aqui, onde o comando deve parar antes de
+    // usá-los: se a validação falhar um dia, o teste não escreve fora da pasta temporária.
+    const { repo, cacheDir } = await setup(t);
     for (const argv of [
-      ["ask", "."],
-      ["ask", ".", "pergunta", "--max-steps", "0"],
-      ["ask", ".", "pergunta", "--max-parallel", "muitas"],
+      ["ask", repo, "--cache-dir", cacheDir],
+      ["ask", repo, "pergunta", "--cache-dir", cacheDir, "--max-steps", "0"],
+      ["ask", repo, "pergunta", "--cache-dir", cacheDir, "--max-parallel", "muitas"],
     ]) {
       const result = await ask([], ...argv);
       assert.equal(result.code, 2, argv.join(" "));

@@ -9,6 +9,7 @@ import type {
 } from "../src/agent/model.ts";
 import type { ToolHost, ToolOutcome } from "../src/agent/tool-host.ts";
 import type { EvidenceRange } from "../src/protocol/evidence.ts";
+import type { FileCheck } from "../src/protocol/file-check.ts";
 
 export function text(value: string): ModelContentBlock {
   return { type: "text", text: value, citations: null };
@@ -46,8 +47,12 @@ export class ScriptedModel implements ModelClient {
     this.#script = [...script];
   }
 
+  /** Executado antes de cada resposta, com o número da rodada. Serve para mudar o disco no meio da conversa. */
+  beforeTurn: ((turnNumber: number) => Promise<void>) | undefined;
+
   async createTurn(request: TurnRequest): Promise<ModelTurn> {
     this.requests.push(structuredClone(request));
+    await this.beforeTurn?.(this.requests.length);
     const next = this.#script.shift();
     if (next === undefined) throw new Error("O roteiro do modelo falso acabou.");
     return next;
@@ -56,13 +61,28 @@ export class ScriptedModel implements ModelClient {
 
 type Handler = (input: unknown) => ToolOutcome | Promise<ToolOutcome>;
 
-/** Ferramentas falsas, em memória, que guardam as chamadas recebidas. */
+/**
+ * Ferramentas falsas, em memória, que guardam as chamadas recebidas.
+ * `fileLines` é o "disco" falso: quantas linhas tem cada arquivo que existe.
+ */
 export class FakeTools implements ToolHost {
   readonly calls: { name: string; input: unknown }[] = [];
+  /** Arquivos conferidos no disco pelo harness, na ordem dos pedidos. */
+  readonly checkedFiles: string[] = [];
   readonly #handlers: Readonly<Record<string, Handler>>;
+  readonly #fileLines: Readonly<Record<string, number>>;
 
-  constructor(handlers: Readonly<Record<string, Handler>>) {
+  constructor(handlers: Readonly<Record<string, Handler>>, fileLines: Readonly<Record<string, number>> = {}) {
     this.#handlers = handlers;
+    this.#fileLines = fileLines;
+  }
+
+  async checkFile(path: string): Promise<FileCheck> {
+    this.checkedFiles.push(path);
+    const lineCount = this.#fileLines[path];
+    return lineCount === undefined
+      ? { available: false, path, lineCount: 0 }
+      : { available: true, path, lineCount };
   }
 
   async listTools(): Promise<ModelTool[]> {

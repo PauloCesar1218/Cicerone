@@ -118,18 +118,22 @@ describe("comando search", () => {
 });
 
 describe("uso incorreto", () => {
+  // "<repo>" e "<cache>" são trocados por pastas temporárias. O comando deve parar antes
+  // de usá-las, mas, se a validação falhar um dia, o teste não escreve fora delas.
   const cases: Readonly<Record<string, readonly string[]>> = {
     "sem argumentos": [],
-    "comando desconhecido": ["apagar", "."],
-    "index sem repositório": ["index"],
-    "search sem consulta": ["search", "."],
-    "opção desconhecida": ["index", ".", "--forcar"],
-    "limite que não é inteiro positivo": ["search", ".", "juros", "--limit", "0"],
-    "máximo de arquivos que não é número": ["index", ".", "--max-files", "muitos"],
+    "comando desconhecido": ["apagar", "<repo>", "--cache-dir", "<cache>"],
+    "index sem repositório": ["index", "--cache-dir", "<cache>"],
+    "search sem consulta": ["search", "<repo>", "--cache-dir", "<cache>"],
+    "opção desconhecida": ["index", "<repo>", "--cache-dir", "<cache>", "--forcar"],
+    "limite que não é inteiro positivo": ["search", "<repo>", "juros", "--cache-dir", "<cache>", "--limit", "0"],
+    "máximo de arquivos que não é número": ["index", "<repo>", "--cache-dir", "<cache>", "--max-files", "muitos"],
   };
 
-  for (const [name, argv] of Object.entries(cases)) {
-    test(`${name}: código 2 e ajuda`, async () => {
+  for (const [name, template] of Object.entries(cases)) {
+    test(`${name}: código 2 e ajuda`, async (t) => {
+      const { repo, cacheDir } = await setup(t);
+      const argv = template.map((part) => (part === "<repo>" ? repo : part === "<cache>" ? cacheDir : part));
       const result = await runCaptured(...argv);
       assert.equal(result.code, 2);
       assert.match(result.err, /Uso:/);

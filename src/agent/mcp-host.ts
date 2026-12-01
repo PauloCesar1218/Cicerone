@@ -6,6 +6,13 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 
 import { APP_NAME } from "../index/cache.ts";
 import { ToolStructuredContentSchema } from "../protocol/evidence.ts";
+import {
+  AUDIENCE_META_KEY,
+  FILE_CHECK_TOOL_NAME,
+  FileCheckSchema,
+  HARNESS_AUDIENCE,
+} from "../protocol/file-check.ts";
+import type { FileCheck } from "../protocol/file-check.ts";
 import type { ModelTool } from "./model.ts";
 import type { ToolHost, ToolOutcome } from "./tool-host.ts";
 
@@ -44,19 +51,31 @@ export async function connectToolHost(transport: Transport): Promise<McpToolHost
   const client = new Client({ name: `${APP_NAME}-agente`, version: "0.1.0" });
   await client.connect(transport);
 
-  return {
+  /** Nomes das ferramentas que o modelo pode chamar. Preenchido ao listar. */
+  let offered: ReadonlySet<string> | undefined;
+
+  async function listTools(): Promise<ModelTool[]> {
     // As ferramentas são descobertas no servidor: o agente não as conhece de antemão.
-    async listTools(): Promise<ModelTool[]> {
-      const { tools } = await client.listTools();
-      return tools.map((tool) => ({
-        name: tool.name,
-        description: tool.description ?? "",
-        // O esquema JSON do servidor é repassado ao modelo sem alteração.
-        input_schema: tool.inputSchema as ModelTool["input_schema"],
-      }));
-    },
+    const { tools } = await client.listTools();
+    // As de uso do harness não são oferecidas ao modelo.
+    const forModel = tools.filter((tool) => tool._meta?.[AUDIENCE_META_KEY] !== HARNESS_AUDIENCE);
+    offered = new Set(forModel.map((tool) => tool.name));
+    return forModel.map((tool) => ({
+      name: tool.name,
+      description: tool.description ?? "",
+      // O esquema JSON do servidor é repassado ao modelo sem alteração.
+      input_schema: tool.inputSchema as ModelTool["input_schema"],
+    }));
+  }
+
+  return {
+    listTools,
 
     async callTool(name: string, input: unknown): Promise<ToolOutcome> {
+      // O modelo só alcança o que lhe foi oferecido, mesmo que peça outra ferramenta pelo nome.
+      offered ??= new Set((await listTools()).map((tool) => tool.name));
+      if (!offered.has(name)) throw new Error(`Ferramenta desconhecida: ${name}`);
+
       const result = await client.callTool({ name, arguments: isRecord(input) ? input : {} });
 
       const blocks = Array.isArray(result.content) ? result.content : [];
@@ -71,6 +90,11 @@ export async function connectToolHost(transport: Transport): Promise<McpToolHost
         isError: result.isError === true,
         evidence: structured.success ? structured.data.evidence : [],
       };
+    },
+
+    async checkFile(path: string): Promise<FileCheck> {
+      const result = await client.callTool({ name: FILE_CHECK_TOOL_NAME, arguments: { path } });
+      return FileCheckSchema.parse(result.structuredContent);
     },
 
     close: () => client.close(),

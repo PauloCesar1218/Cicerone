@@ -1,5 +1,6 @@
 import { abstention, ANSWER_TOOL_NAME, AnswerInputSchema, answerTool, verifyAnswer } from "./answer.ts";
 import type { AgentOutcome } from "./answer.ts";
+import type { EvidenceRange } from "../protocol/evidence.ts";
 import { EvidenceLedger } from "./ledger.ts";
 import { resolveAgentLimits } from "./limits.ts";
 import type { AgentLimits } from "./limits.ts";
@@ -50,6 +51,8 @@ export interface AgentRun {
   readonly steps: readonly StepRecord[];
   readonly limits: AgentLimits;
   readonly usage: { readonly inputTokens: number; readonly outputTokens: number };
+  /** Livro de evidências: os intervalos de linhas realmente entregues ao modelo. */
+  readonly delivered: readonly EvidenceRange[];
 }
 
 export interface AgentOptions {
@@ -75,7 +78,13 @@ export async function runAgent(options: AgentOptions): Promise<AgentRun> {
   const ledger = new EvidenceLedger();
   const steps: StepRecord[] = [];
   const usage = { inputTokens: 0, outputTokens: 0 };
-  const finish = (outcome: AgentOutcome): AgentRun => ({ outcome, steps, limits, usage });
+  const finish = (outcome: AgentOutcome): AgentRun => ({
+    outcome,
+    steps,
+    limits,
+    usage,
+    delivered: ledger.ranges(),
+  });
 
   // A conversa só cresce: nada do que já foi enviado ao modelo é alterado ou removido.
   const messages: ModelMessage[] = [
@@ -131,7 +140,8 @@ export async function runAgent(options: AgentOptions): Promise<AgentRun> {
         record(
           calls.map((call) => callRecord(call, call === answerCall ? "answer" : "skipped_with_answer", 0)),
         );
-        return finish(verifyAnswer(parsed.data, ledger));
+        // Depois da resposta: validação no disco e conferência contra o livro de evidências.
+        return finish(await verifyAnswer(parsed.data, ledger, (path) => options.tools.checkFile(path)));
       }
 
       // Formato inválido: o modelo recebe o erro e pode corrigir, se ainda houver rodadas.
@@ -182,7 +192,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentRun> {
         continue;
       }
 
-      // Um resultado entra inteiro ou não entra. Assim o registro de evidências
+      // Um resultado entra inteiro ou não entra. Assim o livro de evidências
       // nunca inclui linhas que o modelo não chegou a receber.
       if (outcome.text.length > remainingChars) {
         results.push(

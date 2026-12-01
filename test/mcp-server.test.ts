@@ -8,6 +8,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 import { ANSWER_TOOL_NAME } from "../src/agent/answer.ts";
 import { connectToolHost, serverProcessTransport } from "../src/agent/mcp-host.ts";
+import { AUDIENCE_META_KEY, FILE_CHECK_TOOL_NAME, HARNESS_AUDIENCE } from "../src/protocol/file-check.ts";
 import { makeTempDir, numberedLines, snapshot, writeTree } from "./helpers.ts";
 
 // Estes testes iniciam o servidor MCP de verdade, como outro processo, e falam
@@ -30,14 +31,19 @@ function transportFor(fixture: { repo: string; cacheDir: string }) {
 }
 
 describe("servidor MCP por stdio", () => {
-  test("anuncia as quatro ferramentas, todas marcadas como somente leitura", async (t) => {
+  test("anuncia quatro ferramentas para o modelo e uma para o harness, todas somente leitura", async (t) => {
     const client = new Client({ name: "teste", version: "0.0.0" });
     await client.connect(transportFor(await setup(t)));
     t.after(() => client.close());
 
     const { tools } = await client.listTools();
 
-    assert.deepEqual(tools.map((tool) => tool.name).sort(), ["grep", "list", "read", "search"]);
+    assert.deepEqual(tools.map((tool) => tool.name).sort(), ["grep", "line_count", "list", "read", "search"]);
+    // Só a ferramenta de conferência é marcada como de uso do harness.
+    assert.deepEqual(
+      tools.filter((tool) => tool._meta?.[AUDIENCE_META_KEY] === HARNESS_AUDIENCE).map((tool) => tool.name),
+      [FILE_CHECK_TOOL_NAME],
+    );
     for (const tool of tools) {
       assert.equal(tool.annotations?.readOnlyHint, true, tool.name);
       assert.equal(tool.annotations?.destructiveHint, false, tool.name);
@@ -80,13 +86,13 @@ describe("servidor MCP por stdio", () => {
     const outside = await host.callTool("read", { path: "../../etc/passwd" });
     const secret = await host.callTool("read", { path: ".env" });
     const badInput = await host.callTool("read", { path: "README.md", start_line: 0 });
-    const unknown = await host.callTool("apagar", { path: "README.md" });
 
     assert.equal(outside.isError, true);
     assert.equal(secret.isError, true);
     assert.doesNotMatch(secret.text, /SENHA_SUPERSECRETA/);
     assert.equal(badInput.isError, true);
-    assert.equal(unknown.isError, true);
+    // Uma ferramenta que não foi oferecida ao modelo é recusada pelo agente, sem ir ao servidor.
+    await assert.rejects(host.callTool("apagar", { path: "README.md" }), /Ferramenta desconhecida: apagar/);
 
     const stillWorks = await host.callTool("read", { path: "README.md" });
     assert.match(stillWorks.text, /1 \| # Projeto de exemplo/);
@@ -104,6 +110,50 @@ describe("servidor MCP por stdio", () => {
     await host.close();
 
     assert.deepEqual(await snapshot(fixture.repo), before);
+  });
+
+  test("a ferramenta de conferência não é oferecida ao modelo nem pode ser chamada por ele", async (t) => {
+    const host = await connectToolHost(transportFor(await setup(t)));
+    t.after(() => host.close());
+
+    const offered = (await host.listTools()).map((tool) => tool.name);
+    assert.equal(offered.includes(FILE_CHECK_TOOL_NAME), false);
+    // Mesmo que o modelo peça a ferramenta pelo nome, o agente não a executa.
+    await assert.rejects(host.callTool(FILE_CHECK_TOOL_NAME, { path: "README.md" }), /Ferramenta desconhecida/);
+  });
+
+  test("a recusa vale mesmo que o modelo chame antes de as ferramentas serem listadas", async (t) => {
+    const host = await connectToolHost(transportFor(await setup(t)));
+    t.after(() => host.close());
+
+    await assert.rejects(host.callTool(FILE_CHECK_TOOL_NAME, { path: "README.md" }), /Ferramenta desconhecida/);
+    const read = await host.callTool("read", { path: "README.md" });
+    assert.equal(read.isError, false);
+  });
+
+  test("o harness confere no disco se o arquivo existe e quantas linhas tem, sem ver o conteúdo", async (t) => {
+    const fixture = await setup(t);
+    const host = await connectToolHost(transportFor(fixture));
+    t.after(() => host.close());
+
+    assert.deepEqual(await host.checkFile("src/pagamento.ts"), {
+      available: true,
+      path: "src/pagamento.ts",
+      lineCount: 60,
+    });
+    // O caminho devolvido é o mesmo que as ferramentas de leitura usam.
+    assert.deepEqual(await host.checkFile("./src/../src/pagamento.ts"), {
+      available: true,
+      path: "src/pagamento.ts",
+      lineCount: 60,
+    });
+    for (const unavailable of [".env", "nao-existe.ts", "../../etc/passwd"]) {
+      assert.deepEqual(await host.checkFile(unavailable), { available: false, path: unavailable, lineCount: 0 });
+    }
+
+    // A conferência reflete o disco no momento do pedido.
+    await writeFile(path.join(fixture.repo, "src", "pagamento.ts"), numberedLines(7));
+    assert.equal((await host.checkFile("src/pagamento.ts")).lineCount, 7);
   });
 
   test("reaproveita o índice entre inícios e o refaz quando um arquivo muda", async (t) => {

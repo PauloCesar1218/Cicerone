@@ -4,7 +4,14 @@ import { z } from "zod";
 
 import { APP_NAME } from "../index/cache.ts";
 import { toolStructuredContentShape } from "../protocol/evidence.ts";
+import {
+  AUDIENCE_META_KEY,
+  FILE_CHECK_TOOL_NAME,
+  fileCheckShape,
+  HARNESS_AUDIENCE,
+} from "../protocol/file-check.ts";
 import type { ToolContext } from "../tools/context.ts";
+import { fileCheck } from "../tools/file-check.ts";
 import { grepTool, MAX_PATTERN_CHARS } from "../tools/grep.ts";
 import { listTool } from "../tools/list.ts";
 import type { ToolOutput } from "../tools/output.ts";
@@ -22,8 +29,9 @@ const READ_ONLY: ToolAnnotations = {
 };
 
 /**
- * Monta o servidor MCP com as quatro ferramentas de leitura. O servidor não
- * conhece o modelo nem a chave de API: só responde a chamadas de ferramenta.
+ * Monta o servidor MCP com as quatro ferramentas de leitura oferecidas ao
+ * modelo e uma de conferência, de uso do harness. O servidor não conhece o
+ * modelo nem a chave de API: só responde a chamadas de ferramenta.
  */
 export function createRepoMcpServer(context: ToolContext): McpServer {
   const server = new McpServer({ name: APP_NAME, version: SERVER_VERSION });
@@ -104,6 +112,28 @@ export function createRepoMcpServer(context: ToolContext): McpServer {
       annotations: READ_ONLY,
     },
     async (input) => toMcpResult(await listTool(context, input)),
+  );
+
+  // Ferramenta de uso do harness, e não do modelo: valida no disco as citações
+  // da resposta final. O agente a reconhece pelo metadado e não a oferece ao modelo.
+  server.registerTool(
+    FILE_CHECK_TOOL_NAME,
+    {
+      title: "Conferência de arquivo",
+      description:
+        "Uso interno do agente para conferir citações: diz se um arquivo pode ser lido e quantas " +
+        "linhas ele tem. Não mostra o conteúdo do arquivo.",
+      inputSchema: {
+        path: z.string().min(1).describe("Caminho relativo à raiz do repositório."),
+      },
+      outputSchema: fileCheckShape,
+      annotations: READ_ONLY,
+      _meta: { [AUDIENCE_META_KEY]: HARNESS_AUDIENCE },
+    },
+    async (input) => {
+      const check = await fileCheck(context, input.path);
+      return { content: [{ type: "text", text: JSON.stringify(check) }], structuredContent: check };
+    },
   );
 
   return server;

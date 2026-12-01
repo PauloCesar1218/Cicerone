@@ -8,6 +8,7 @@ import { buildIndex } from "../src/index/indexer.ts";
 import { openRepoRoot } from "../src/repo/confinement.ts";
 import { createToolContext } from "../src/tools/context.ts";
 import type { ToolContext } from "../src/tools/context.ts";
+import { fileCheck } from "../src/tools/file-check.ts";
 import { grepTool, MAX_PATTERN_CHARS } from "../src/tools/grep.ts";
 import { listTool } from "../src/tools/list.ts";
 import { MAX_RESULT_CHARS } from "../src/tools/output.ts";
@@ -153,6 +154,47 @@ describe("ferramenta read", () => {
       answers.add(output.text.replace(requested, "<caminho>"));
     }
     assert.equal(answers.size, 1);
+  });
+});
+
+describe("conferência de arquivo (uso do harness)", () => {
+  test("informa que o arquivo existe, o caminho usado pelas ferramentas e o número de linhas", async (t) => {
+    const { context } = await setup(t);
+    assert.deepEqual(await fileCheck(context, "src/app.ts"), { available: true, path: "src/app.ts", lineCount: 250 });
+    assert.deepEqual(await fileCheck(context, "./docs/../src/app.ts"), {
+      available: true,
+      path: "src/app.ts",
+      lineCount: 250,
+    });
+  });
+
+  test("conta as linhas como a ferramenta de leitura", async (t) => {
+    const { context } = await setup(t);
+    const check = await fileCheck(context, "docs/guia.md");
+    const read = await readTool(context, { path: "docs/guia.md" });
+
+    assert.equal(check.lineCount, 3);
+    assert.match(read.text, /^docs\/guia\.md, linhas 1-3 de 3\n/);
+  });
+
+  test("dá como indisponível tudo o que a leitura recusaria, sem dizer por quê", async (t) => {
+    const { context, base } = await setup(t);
+    const requests = [
+      ".env",
+      "node_modules/pacote/index.js",
+      "../cache",
+      path.join(base, "repo", "src", "app.ts"),
+      "nao-existe.ts",
+      "imagem.bin",
+      "src",
+    ];
+    for (const requested of requests) {
+      assert.deepEqual(
+        await fileCheck(context, requested),
+        { available: false, path: requested, lineCount: 0 },
+        requested,
+      );
+    }
   });
 });
 

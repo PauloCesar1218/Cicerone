@@ -21,10 +21,14 @@ const QUESTION = "Onde os juros são calculados?";
 
 /** Ferramentas falsas usuais: uma busca e uma leitura que mostra as linhas 40 a 50. */
 function usualTools(): FakeTools {
-  return new FakeTools({
-    search: () => shown("src/juros.ts:41-80\n    45 | export function juros()", lines("src/juros.ts", 45, 45)),
-    read: () => shown("src/juros.ts, linhas 40-50 de 90\n...", lines("src/juros.ts", 40, 50)),
-  });
+  return new FakeTools(
+    {
+      search: () => shown("src/juros.ts:41-80\n    45 | export function juros()", lines("src/juros.ts", 45, 45)),
+      read: () => shown("src/juros.ts, linhas 40-50 de 90\n...", lines("src/juros.ts", 40, 50)),
+    },
+    // No disco falso existem dois arquivos; só o primeiro é lido pelas ferramentas acima.
+    { "src/juros.ts": 90, "src/outro.ts": 30 },
+  );
 }
 
 const VALID_ANSWER = {
@@ -57,11 +61,26 @@ describe("laço do agente: fluxo normal", () => {
       claims: [
         {
           text: "Os juros são calculados em juros().",
-          citations: [{ path: "src/juros.ts", startLine: 45, endLine: 47 }],
+          citations: [
+            {
+              path: "src/juros.ts",
+              startLine: 45,
+              endLine: 47,
+              state: "verified",
+              citedLines: 3,
+              deliveredLines: 3,
+              invalidReason: undefined,
+              fileLineCount: 90,
+            },
+          ],
         },
       ],
-      rejected: [],
+      discarded: [],
     });
+    // O livro de evidências junta o que a busca e a leitura entregaram.
+    assert.deepEqual(run.delivered, [{ path: "src/juros.ts", startLine: 40, endLine: 50 }]);
+    // A conferência no disco acontece depois da resposta, pelo servidor de ferramentas.
+    assert.deepEqual(tools.checkedFiles, ["src/juros.ts"]);
     assert.deepEqual(
       run.steps.map((step) => step.calls.map((call) => `${call.name}:${call.status}`)),
       [["search:executed"], ["read:executed"], [`${ANSWER_TOOL_NAME}:answer`]],
@@ -202,12 +221,15 @@ describe("laço do agente: limite de chamadas paralelas", () => {
 
 describe("laço do agente: limite de caracteres por rodada", () => {
   function sizedTools(): FakeTools {
-    return new FakeTools({
-      read: (input) => {
-        const { file, size } = input as { file: string; size: number };
-        return shown("x".repeat(size), lines(file, 1, 10));
+    return new FakeTools(
+      {
+        read: (input) => {
+          const { file, size } = input as { file: string; size: number };
+          return shown("x".repeat(size), lines(file, 1, 10));
+        },
       },
-    });
+      { "a.ts": 10, "b.ts": 10, "c.ts": 10 },
+    );
   }
 
   test("um resultado entra inteiro ou é omitido, e os seguintes ainda podem caber", async () => {
@@ -290,10 +312,12 @@ describe("laço do agente: limite de caracteres por rodada", () => {
     assert.deepEqual(run.outcome.kind === "answer" && run.outcome.claims.map((claim) => claim.text), [
       "Sobre a.",
     ]);
+    // O arquivo b.ts existe no disco, mas nenhuma linha dele chegou ao modelo.
     assert.deepEqual(
-      run.outcome.rejected.map((rejected) => [rejected.citation.path, rejected.problem]),
-      [["b.ts", "not_shown"]],
+      run.outcome.discarded.map((claim) => [claim.text, claim.citations[0]?.state, claim.citations[0]?.deliveredLines]),
+      [["Sobre b.", "not_read", 0]],
     );
+    assert.deepEqual(run.delivered, [{ path: "a.ts", startLine: 1, endLine: 10 }]);
   });
 });
 
@@ -353,7 +377,7 @@ describe("laço do agente: limite de rodadas", () => {
 });
 
 describe("laço do agente: resposta final", () => {
-  test("descarta citação de linhas não mostradas e mantém a afirmação comprovada", async () => {
+  test("separa citação verificada, não lida e inválida, e mantém só a afirmação comprovada", async () => {
     const model = new ScriptedModel([
       turn([toolUse("c1", "read", {})]),
       turn([
@@ -361,8 +385,10 @@ describe("laço do agente: resposta final", () => {
           abstain: false,
           claims: [
             { text: "Comprovada.", citations: [{ path: "src/juros.ts", start_line: 40, end_line: 50 }] },
-            { text: "Inventada.", citations: [{ path: "src/outro.ts", start_line: 1, end_line: 5 }] },
+            { text: "Nunca lida.", citations: [{ path: "src/outro.ts", start_line: 1, end_line: 5 }] },
             { text: "Além do que foi lido.", citations: [{ path: "src/juros.ts", start_line: 45, end_line: 60 }] },
+            { text: "Arquivo inexistente.", citations: [{ path: "src/fantasma.ts", start_line: 1, end_line: 5 }] },
+            { text: "Linhas além do fim.", citations: [{ path: "src/juros.ts", start_line: 85, end_line: 95 }] },
           ],
         }),
       ]),
@@ -375,12 +401,18 @@ describe("laço do agente: resposta final", () => {
       "Comprovada.",
     ]);
     assert.deepEqual(
-      run.outcome.rejected.map((rejected) => rejected.claim),
-      ["Inventada.", "Além do que foi lido."],
+      run.outcome.discarded.map((claim) => [claim.text, claim.citations[0]?.state, claim.citations[0]?.invalidReason]),
+      [
+        ["Nunca lida.", "not_read", undefined],
+        // 6 das 16 linhas citadas foram lidas: abaixo de 80%.
+        ["Além do que foi lido.", "not_read", undefined],
+        ["Arquivo inexistente.", "invalid", "file_unavailable"],
+        ["Linhas além do fim.", "invalid", "lines_out_of_range"],
+      ],
     );
   });
 
-  test("abstém-se quando nenhuma afirmação tem citação válida", async () => {
+  test("abstém-se quando nenhuma afirmação tem citação verificada", async () => {
     const model = new ScriptedModel([
       turn([
         answer("c1", {
@@ -393,8 +425,11 @@ describe("laço do agente: resposta final", () => {
     const run = await runAgent({ question: QUESTION, model, tools: usualTools() });
 
     assert.equal(run.outcome.kind, "abstention");
-    assert.equal(run.outcome.kind === "abstention" && run.outcome.cause, "no_valid_citations");
-    assert.equal(run.outcome.rejected.length, 1);
+    assert.equal(run.outcome.kind === "abstention" && run.outcome.cause, "no_verified_citations");
+    assert.deepEqual(
+      run.outcome.discarded.map((claim) => claim.citations.map((citation) => citation.state)),
+      [["not_read"]],
+    );
   });
 
   test("respeita a abstenção declarada pelo modelo", async () => {
@@ -407,7 +442,7 @@ describe("laço do agente: resposta final", () => {
       kind: "abstention",
       cause: "model",
       reason: "Não há código de juros no repositório.",
-      rejected: [],
+      discarded: [],
     });
   });
 
@@ -446,7 +481,7 @@ describe("laço do agente: resposta final", () => {
 
     assert.deepEqual(lastUserBlocks(model.requests[1]!), [{ type: "text", text: USE_ANSWER_TOOL_NOTE }]);
     // A resposta cita linhas que nunca foram mostradas, então termina em abstenção.
-    assert.equal(run.outcome.kind === "abstention" && run.outcome.cause, "no_valid_citations");
+    assert.equal(run.outcome.kind === "abstention" && run.outcome.cause, "no_verified_citations");
   });
 
   test("abstém-se quando o modelo insiste em texto solto até o fim das rodadas", async () => {
