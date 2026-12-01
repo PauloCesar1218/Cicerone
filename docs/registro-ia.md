@@ -459,3 +459,212 @@ Commits criados, no ramo `main`, sem envio a repositório remoto:
 6. Este registro de uso de IA, até o fim do Prompt 3.
 
 Pontos do Prompt 3 que continuam em aberto por decisão do desenvolvedor: os limites do agente e as configurações do modelo devem ser revistos depois de uma execução real, e a conexão com a API real nunca foi exercitada.
+
+## Prompt 4 (2026-11-30)
+
+**Prompt (literal):**
+
+> Mantenha um livro de evidências com os intervalos realmente entregues ao modelo. Após a resposta, valide arquivo e linhas no disco e só marque como verificada a citação com pelo menos 80% de cobertura lida. Separe estados verificada, não lida e inválida; não use outro modelo como juiz.
+
+**Requisitos fixados pelo desenvolvedor no prompt:**
+
+- Um livro de evidências com os intervalos de linhas realmente entregues ao modelo.
+- Depois da resposta, validação do arquivo e das linhas no disco.
+- Uma citação só é marcada como verificada com pelo menos 80% de cobertura lida.
+- Três estados separados: verificada, não lida e inválida.
+- Nenhum outro modelo como juiz.
+
+**Contexto:** o desenvolvedor enviou este prompt enquanto um teste de mutação da revisão do Prompt 3 ainda rodava, e pediu que a IA esperasse o fim do teste antes de editar o código. A IA registrou o prompt de imediato e só começou a editar depois.
+
+**O que muda em relação ao que já existia:**
+
+A conferência de citações feita no Prompt 3 exigia que todas as linhas citadas tivessem sido mostradas ao modelo, tinha só dois resultados (aceita ou descartada) e não olhava o disco. Este prompt troca a exigência de 100% por 80%, cria três estados e acrescenta a validação no disco.
+
+**Resposta relevante da IA:**
+
+A IA implementou o pedido sem perguntas prévias e registrou abaixo as escolhas que fez sozinha. Antes de começar, guardou uma cópia do estado final do Prompt 3, para que ele ainda possa ter o seu próprio commit depois da revisão.
+
+**O que a IA produziu:**
+
+- `src/agent/ledger.ts`: o livro de evidências passou a contar quantas linhas de um intervalo foram entregues ao modelo e a listar tudo o que foi entregue.
+- `src/agent/answer.ts`: cada citação recebe um de três estados, decidido só por código.
+- `src/protocol/file-check.ts` e `src/tools/file-check.ts`: conferência de um arquivo no disco, que diz se ele pode ser lido e quantas linhas tem agora.
+- `src/mcp/server.ts`: a conferência é uma quinta ferramenta do servidor, marcada como de uso do harness.
+- `src/agent/mcp-host.ts`: o agente não oferece essa ferramenta ao modelo e recusa qualquer ferramenta que não tenha sido oferecida.
+- `src/agent/loop.ts` e `src/cli/run.ts`: a conferência roda depois da resposta, e a saída do `ask` mostra as citações separadas por estado e o tamanho do livro de evidências.
+
+**Como os três estados são decididos:**
+
+| Estado | Condição |
+|---|---|
+| inválida | O intervalo está invertido, o arquivo não existe ou não pode ser lido pelas ferramentas, ou as linhas passam do fim do arquivo no disco |
+| não lida | O arquivo e as linhas existem no disco, mas menos de 80% das linhas citadas foram entregues ao modelo |
+| verificada | O arquivo e as linhas existem no disco e pelo menos 80% das linhas citadas foram entregues ao modelo |
+
+A validação no disco vem primeiro. Uma linha que consta no livro de evidências mas deixou de existir no disco torna a citação inválida.
+
+**Escolhas feitas pela IA nesta etapa, pendentes de revisão do desenvolvedor:**
+
+1. Quem olha o disco é o servidor MCP, por uma ferramenta nova (`line_count`) que o agente chama e o modelo não vê. A alternativa era o agente ler o disco diretamente, o que desfaria a separação pedida no Prompt 3.
+2. Uma afirmação entra na resposta quando tem pelo menos uma citação verificada. As citações não lidas e inválidas dessa afirmação continuam à mostra, sob o seu estado. Afirmações sem nenhuma citação verificada saem da resposta e aparecem em uma lista à parte. Sem nenhuma afirmação com citação verificada, o resultado é abstenção. Essa regra mantém a decisão do Prompt 1.
+3. A cobertura é a parte das linhas citadas que foi entregue ao modelo, contando linhas em branco. O limite é comparado com inteiros, sem arredondamento: 79 de 99 linhas (79,8%) não basta.
+4. Uma citação de uma linha só exige que essa linha tenha sido entregue.
+5. Se a conferência no disco falhar, a citação é inválida. Nunca é dada como verificada sem a conferência.
+6. Um arquivo que a ferramenta de leitura recusaria (segredo, ignorado, binário, grande demais, de fora) é dado como inexistente na conferência, sem dizer o motivo.
+7. A conferência devolve o caminho na forma usada pelas ferramentas de leitura, e é com ele que o livro de evidências é consultado.
+8. O modelo não é informado da folga de 20%: as instruções continuam pedindo que cite só linhas que viu.
+9. O agente passou a recusar qualquer ferramenta que não tenha sido oferecida ao modelo, mesmo que o modelo a peça pelo nome.
+
+**Verificação feita pela IA:**
+
+- Verificação de tipos sem erros e 253 testes aprovados.
+- Testes de ponta a ponta com o servidor real e o laço real, só com o modelo falso: os três estados aparecem separados na saída; com 8 de 10 linhas lidas a citação é verificada e com 8 de 11 não é; e um arquivo encurtado entre a leitura e a resposta torna inválida uma citação cujas linhas constavam no livro de evidências.
+- Nenhum modelo participa da conferência. Não há chamada à API do modelo no caminho da validação.
+- Teste de mutação com 88 regras quebradas de propósito, uma por vez, 20 delas deste prompt: 86 detectadas pelos testes e 2 sobreviventes esperadas, que são as verificações redundantes já registradas. Depois do teste, todos os arquivos de código estavam idênticos byte a byte ao estado anterior, e os 253 testes passaram.
+
+**O que não foi verificado:**
+
+- Como no Prompt 3, nenhuma chamada ao modelo real foi feita. O comportamento do modelo real diante destas regras, por exemplo a frequência com que ele cita linhas não lidas, não foi medido.
+
+**Limitações conhecidas:**
+
+- A regra dos 80% permite marcar como verificada uma citação em que até um quinto das linhas nunca chegou ao modelo.
+- A validação no disco confere que o arquivo e as linhas existem, e não que o conteúdo é o mesmo que o modelo leu. Se um arquivo for alterado sem mudar de tamanho entre a leitura e a resposta, a citação continua verificada.
+- Continua valendo o limite registrado no Prompt 3: a conferência prova que as linhas citadas existem e foram entregues ao modelo, e não que sustentam a afirmação. Como o prompt proíbe usar outro modelo como juiz, esse limite é uma consequência aceita do desenho.
+
+**Revisão do desenvolvedor (2026-11-30):** não aprovado por enquanto. Palavras literais do desenvolvedor, em inglês, seguidas de tradução feita pela IA:
+
+> I can’t approve Prompt 4 yet. The shared workspace is still at 550867e; it doesn’t contain the reported commits, docs/registro-ia.md, or the 16-file changes. The citation design sounds reasonable, but I can’t review the implementation or the nine choices from this summary alone.
+
+Tradução: ainda não posso aprovar o Prompt 4. O espaço de trabalho compartilhado continua em 550867e; ele não contém os commits relatados, o arquivo docs/registro-ia.md nem as mudanças em 16 arquivos. O desenho das citações parece razoável, mas não posso revisar a implementação nem as nove escolhas só a partir deste resumo.
+
+**Problema de processo encontrado:**
+
+O desenvolvedor recusou aprovar com base apenas no relato da IA, e tinha razão em recusar: ele não conseguia ver o trabalho onde estava olhando. A IA conferiu e confirmou os fatos:
+
+- Todo o trabalho, inclusive os seis commits, está em um repositório Git que a IA criou na pasta desta sessão. Nenhum repositório remoto foi configurado e nada foi enviado, conforme a decisão anterior do desenvolvedor de não enviar ainda.
+- O commit 550867e não existe nesse repositório. A IA não conhece o espaço de trabalho compartilhado a que o desenvolvedor se refere e nunca trabalhou nele.
+- A IA havia avisado duas vezes que o repositório ficava na pasta da sessão, mas relatou commits e arquivos sem conferir se o desenvolvedor tinha como vê-los. Um relato de trabalho feito não substitui o acesso ao trabalho.
+
+A IA mostrou ao desenvolvedor as mudanças do Prompt 4 ainda sem commit, apresentou as nove escolhas por extenso e perguntou onde fica o espaço de trabalho compartilhado, para levar o trabalho até lá. Nada foi alterado fora da pasta da sessão.
+
+**Localização do espaço de trabalho compartilhado:**
+
+O desenvolvedor informou o caminho `/Users/paulocesar/Desktop/cicerone`. O aplicativo não conseguiu usar essa pasta, e a IA constatou que ela não existe. O desenvolvedor então deu acesso à sua pasta pessoal, e a IA procurou pastas com o nome `cicerone`. Encontrou `/Users/paulocesar/Documents/cicerone`, que é um repositório Git no ramo `main`, no commit 550867e, com 47 commits, 11 caminhos com mudanças sem commit e nenhum repositório remoto.
+
+Como o caminho encontrado não é o que o desenvolvedor informou, a IA não alterou nada nessa pasta e pediu confirmação. Nela a IA consultou apenas dados do Git (commit, ramos, remotos e contagens), sem abrir nenhum arquivo.
+
+**Segundo problema de processo encontrado: escrita fora da pasta da sessão**
+
+Na mesma busca apareceram duas pastas de cache na pasta pessoal do desenvolvedor, `~/.cache/cicerone` e `~/.cache/entende-repo`, cada uma com um arquivo de índice de cerca de 200 KB. A IA conferiu que foram criadas pelas suas próprias execuções: a chave do repositório dentro delas é a da pasta desta sessão.
+
+- Causa: os testes de mutação. Uma das regras quebradas de propósito desligava a validação dos limites na linha de comando. Com ela desligada, dois testes de "uso incorreto" do comando `ask`, que usavam a pasta atual e não indicavam pasta de cache, deixavam de parar na validação: iniciavam o servidor de verdade, que gravava o índice no local padrão do cache, dentro da pasta pessoal.
+- Conteúdo gravado: o índice deste próprio projeto, com termos, posições e hashes, sem o texto dos arquivos.
+- A IA havia afirmado, no Prompt 2, que nada tinha sido criado na pasta pessoal do desenvolvedor. A afirmação era verdadeira naquele momento e deixou de ser a partir dos testes de mutação do Prompt 3, sem que a IA percebesse ou avisasse.
+- Correção: os testes de uso incorreto passaram a usar repositório e cache temporários, mesmo nos casos em que o comando deve parar antes de usá-los. A IA repetiu a mutação que causava a escrita e conferiu que os arquivos na pasta pessoal não foram tocados.
+- As duas pastas de cache continuam lá. A IA perguntou ao desenvolvedor se pode apagá-las.
+
+Lição registrada pela IA: um teste que conta com a validação para não ter efeito colateral deixa de ser seguro no momento em que a validação é o que está sendo quebrado. E um teste de mutação executa versões defeituosas do programa, que podem fazer o que a versão correta nunca faria.
+
+**Segunda revisão do desenvolvedor (2026-11-30): as nove escolhas de desenho.** Feita depois dos Prompts 5 e 6. Palavras literais do desenvolvedor, em inglês, seguidas de tradução feita pela IA:
+
+> Based on the summary, Prompt 4’s design looks solid. I’d approve #1, #3–5, and #7–9. Keep the fail-closed behavior and generic path message, but describe an unreadable path as unverifiable, not definitively nonexistent. For #2, treat “at least one verified citation” as a filtering heuristic; it doesn’t prove the citation supports the claim.
+>
+> Keep the disclosed limits visible: 20% of cited lines may be unread, same-length edits aren’t detected, and the real model hasn’t been tested. I’m reviewing the design summary here, not the diff itself.
+
+Tradução: com base no resumo, o desenho do Prompt 4 parece sólido. Eu aprovaria as escolhas 1, 3 a 5 e 7 a 9. Mantenha o comportamento de falhar fechado e a mensagem genérica de caminho, mas descreva um caminho ilegível como não verificável, e não como definitivamente inexistente. Na escolha 2, trate "pelo menos uma citação verificada" como uma heurística de filtragem; ela não prova que a citação sustenta a afirmação. Mantenha visíveis os limites declarados: 20% das linhas citadas podem não ter sido lidas, edições do mesmo tamanho não são detectadas e o modelo real não foi testado. Estou revisando aqui o resumo do desenho, e não o diff em si.
+
+Decisão do desenvolvedor, escolha por escolha:
+
+| Escolha | Decisão |
+|---|---|
+| 1. A conferência no disco é feita pelo servidor MCP | Aprovada |
+| 2. A afirmação entra na resposta com pelo menos uma citação verificada | Mantida, mas descrita como heurística de filtragem, e não como prova |
+| 3. Cobertura comparada com inteiros, contando linhas em branco | Aprovada |
+| 4. Citação de uma linha exige essa linha | Aprovada |
+| 5. Falha na conferência nunca vira "verificada" | Aprovada |
+| 6. Arquivo que a leitura recusaria é dado como inexistente | Alterada: continua falhando fechado e com mensagem genérica, mas passa a ser descrito como não verificável |
+| 7. Caminho na forma usada pelas ferramentas | Aprovada |
+| 8. O modelo não é informado da folga de 20% | Aprovada |
+| 9. O agente recusa ferramenta não oferecida ao modelo | Aprovada |
+
+Alcance desta revisão, nas palavras do desenvolvedor: foi revisto o resumo do desenho, e não o diff. A implementação continua sem revisão linha a linha.
+
+**Pergunta da IA e decisão do desenvolvedor sobre o nome do estado.** Ao aplicar a mudança da escolha 6, a IA manteve o estado "inválida" e mudou só a descrição, e perguntou se o desenvolvedor preferia outro nome para esse caso. Resposta literal, seguida de tradução feita pela IA:
+
+> Keep inválida; don’t add a fourth state. The detail “caminho não verificável pelas ferramentas” makes clear it couldn’t be validated, not that the file definitely doesn’t exist. Apply the code changes after the breakage check finishes.
+
+Tradução: mantenha "inválida"; não acrescente um quarto estado. O detalhe "caminho não verificável pelas ferramentas" deixa claro que não foi possível validar, e não que o arquivo definitivamente não existe. Aplique as mudanças de código depois que a verificação de quebra terminar.
+
+**Estado da revisão e do commit, decidido pelo desenvolvedor.** A IA perguntou se a revisão do desenho bastava para fazer o commit do Prompt 4. Resposta literal, seguida de tradução feita pela IA:
+
+> Hold the Prompt 4 commit until I’ve reviewed the actual diff. I approved the design, not the implementation. Finish the breakage check, apply the wording changes and tests, then show me the diff. Keep Prompt 3 committed and Prompts 4–6 uncommitted until I review each.
+
+Tradução: segure o commit do Prompt 4 até eu revisar o diff de verdade. Aprovei o desenho, e não a implementação. Termine a verificação de quebra, aplique as mudanças de texto e os testes, e então me mostre o diff. Mantenha o Prompt 3 com commit e os Prompts 4 a 6 sem commit até eu revisar cada um.
+
+Estado em 2026-11-30: **desenho do Prompt 4 revisado e aprovado, com duas mudanças; implementação ainda não revisada; sem commit.**
+
+**Correção da IA a um limite que ela mesma havia declarado.** Ao reler o diff do Prompt 4 para preparar a revisão do desenvolvedor, a IA percebeu que tinha descrito um limite de forma estreita demais. O registro dizia que uma edição "sem mudar de tamanho" entre a leitura e a resposta não é detectada, e o desenvolvedor repetiu essa frase ao pedir que os limites ficassem visíveis. O limite real é mais largo: a conferência só compara o número da última linha citada com o tamanho atual do arquivo. Qualquer edição que deixe os números de linha citados dentro do arquivo passa, inclusive uma que insere linhas e desloca o conteúdo. Nesse caso a citação continua "verificada" apontando para linhas que já não são as que o modelo leu. Só há teste para o caso detectado, o do arquivo encurtado.
+
+A IA corrigiu o texto no `README.md` e em `docs/limites-e-pendencias.md` e avisou o desenvolvedor. Não mudou o código: detectar a edição exigiria guardar um hash do conteúdo lido e compará-lo na conferência, o que é uma decisão de desenho do desenvolvedor.
+
+**Mudanças feitas pela IA a partir da revisão:**
+
+- Escolha 6: o detalhe mostrado para um caminho que as ferramentas não conseguem conferir passou de "arquivo inexistente ou indisponível" para "caminho não verificável pelas ferramentas". O estado continua "inválida", o comportamento continua o de falhar fechado, e a mensagem genérica das ferramentas não mudou.
+- Escolha 2: a regra mostrada com toda resposta, no terminal e na página, ganhou a frase "É um filtro: não prova que as linhas sustentam a afirmação." O texto da regra passou a existir em um só lugar, usado pelos dois.
+- Os três limites pedidos pelo desenvolvedor passaram a constar na seção de citações do `README.md` e em `docs/limites-e-pendencias.md`, além deste registro.
+- Testes: os textos novos estão fixados em três arquivos de teste, com três testes novos. Em um quarto arquivo só mudou o nome de um teste.
+- Nenhuma regra de decisão mudou.
+
+Para a revisão da implementação, a IA montou dois diffs separados: o do Prompt 4 como foi construído, contra o último commit, e o das mudanças de texto acima, que foram feitas sobre o código atual e tocam em arquivos criados no Prompt 5.
+
+**Terceira revisão do desenvolvedor (2026-11-30): o diff da implementação.** O desenvolvedor leu o diff do Prompt 4 como foi construído e encontrou um defeito. Palavras literais:
+
+> Encontrei um ponto para corrigir antes de aprovar a implementação: citações inválidas sempre recebem deliveredLines: 0, mesmo que o modelo tenha recebido aquelas linhas antes de o arquivo ser apagado ou encurtado. Esse campo deveria refletir o que foi entregue ao modelo. Para citações inválidas, pode ficar “não se aplica”, ou manter a contagem real quando ela for conhecida.
+> No restante, o diff parece coerente com o desenho revisado. Este anexo é anterior à correção dos textos, então eu revisaria o diff dessa correção antes de aprovar a implementação final. Não rodei os testes.
+
+O defeito, conferido pela IA no código: a função que monta uma citação inválida gravava sempre zero no campo `deliveredLines`, sem consultar o livro de evidências. O campo é descrito como "linhas citadas que foram entregues ao modelo nesta execução". Para um arquivo lido e depois apagado ou encurtado, o zero era falso: o modelo tinha recebido as linhas.
+
+A IA também havia escrito um teste que fixava o valor errado. O teste do arquivo apagado montava um livro de evidências com as linhas 1 a 10 entregues e esperava `deliveredLines` igual a zero. O teste passava, a verificação de quebra não tinha como acusar nada, e o defeito só apareceu na leitura do diff pelo desenvolvedor. Um teste que confirma o que o código faz não prova que o código faz o que deveria.
+
+**Correção feita pela IA.** Das duas opções dadas pelo desenvolvedor, a IA combinou as duas: contagem real quando ela é conhecida, e ausência de valor ("não se aplica") quando não é.
+
+| Caso | `deliveredLines` |
+|---|---|
+| Arquivo encurtado depois da leitura | Contagem real, pelo caminho confirmado pelo servidor. Zero só quando nada foi entregue de fato. |
+| Arquivo apagado ou não verificável, ou conferência que falhou | Contagem real quando o livro de evidências tem linhas sob o caminho como foi citado; sem valor quando não tem. |
+| Intervalo invertido | Sem valor. |
+
+Motivo da segunda linha, escolha da IA pendente de revisão: quando o servidor não confirma o caminho, o arquivo pode ter sido lido sob outra grafia do mesmo caminho. Informar zero nesse caso afirmaria algo que o harness não sabe.
+
+O campo nunca muda o estado: uma citação inválida continua inválida, mesmo com todas as linhas entregues. A tela também não muda, porque para citação inválida ela mostra o motivo, e não a contagem.
+
+Testes: o teste que fixava o zero perdeu essa expectativa; entraram 9 testes novos, 8 na conferência de citações e 1 de ponta a ponta no laço do agente. Cobrem arquivo apagado, arquivo encurtado (inteiro, em parte, sem nada entregue e citado por outra grafia do caminho), caminho nunca lido, intervalo invertido, conferência que falhou, e que a contagem nunca muda o estado. Com o código corrigido e os testes antigos, o único teste a falhar foi o que fixava o zero, o que confirmou o diagnóstico. Resultado final: 434 testes aprovados e verificação de tipos sem erros.
+
+Verificação de quebra: 4 definições antigas apontavam para linhas reescritas pela correção e foram reapontadas; entraram 7 alterações novas, uma delas devolvendo o zero fixo original. A rodada cobriu todas as alterações do código de citações e dos textos compartilhados: **22 de 22 acusadas pelos testes**. A que devolve o zero fixo derruba 8 testes. Depois da rodada, os 90 arquivos de código, testes e exemplo estavam idênticos ao estado anterior, e as pastas de cache na pasta pessoal não mudaram.
+
+A IA montou um terceiro diff, só desta correção (4 arquivos, 203 linhas acrescentadas e 13 removidas), separado do diff do Prompt 4 como foi construído e do diff das mudanças de texto.
+
+**Problema de processo encontrado durante a correção.** Para listar as definições da verificação de quebra, a IA importou o roteiro em um comando de conferência, sem perceber que importar o roteiro o executa. A verificação começou a rodar em segundo plano, alterando arquivos de código. A IA percebeu pela saída, interrompeu o processo e conferiu o estado:
+
+- A execução chegou à nona alteração e foi interrompida no meio dela. O arquivo `src/cli/run.ts` ficou alterado: a resolução de links simbólicos do `.env` trocada por uma checagem simples de existência.
+- A IA restaurou o arquivo a partir de uma cópia conferida por checksum, confirmou que os outros 86 arquivos de código, testes e exemplo estavam idênticos ao último estado estável, que os quatro arquivos da correção tinham só as mudanças pretendidas, e que as pastas de cache na pasta pessoal não mudaram. Nenhum processo ficou rodando.
+- A partir daí, a IA só lê o roteiro com ferramentas de texto, e a edição das definições passou a ser feita por um script que altera o texto do arquivo sem importá-lo.
+
+Lição registrada pela IA: o mesmo risco já registrado no Prompt 4. Um programa que quebra código de propósito precisa de cuidado até para ser consultado.
+
+**Declaração do desenvolvedor (2026-11-30), literal:**
+
+> prompt 4 revisado, agr oq falta?
+
+Estado registrado pela IA nesse momento: o desenho e o diff da implementação como foi construída foram revistos pelo desenvolvedor. O diff da correção de `deliveredLines` ainda não tinha sido montado nem mostrado, porque a verificação de quebra dessa correção ainda rodava. Sem commit: a IA perguntou se "revisado" vale como aprovação para o commit.
+
+**Aprovação e commit (2026-11-30).** Depois de mostrar o diff da correção de `deliveredLines`, a IA perguntou se podia fazer o commit do Prompt 4. Resposta literal do desenvolvedor:
+
+> Sim, pode
+
+Commit feito pela IA: `9374a66`, com o código e os testes do Prompt 4 como foram construídos. O conteúdo é idêntico à cópia guardada ao fim do Prompt 4, que é a mesma usada no diff revisado pelo desenvolvedor (16 arquivos). Antes do commit, a IA rodou essa cópia isolada, com uma pasta pessoal temporária: verificação de tipos sem erros e 253 testes aprovados, o mesmo número registrado na época.
+
+As correções da revisão (os textos de caminho não verificável e de filtro, e a contagem de `deliveredLines`) não entraram nesse commit. A IA havia recomendado deixá-las para o commit do Prompt 5, porque tocam em arquivos criados nele, e o desenvolvedor aprovou o commit depois dessa recomendação. Elas estão no código atual, testadas, e entram no Git com o Prompt 5.
+
+Este registro, até o fim desta seção, entrou no commit seguinte.
