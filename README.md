@@ -9,9 +9,10 @@ prompts, das respostas relevantes, das decisões e das correções está em
 [docs/registro-ia.md](docs/registro-ia.md). Os limites conhecidos e o que ainda
 não foi verificado estão em [docs/limites-e-pendencias.md](docs/limites-e-pendencias.md).
 
-> **Estado atual.** Todo o caminho foi testado com modelos falsos e com o modo
-> offline. A API real do modelo ainda não foi chamada: o comportamento com o
-> modelo de verdade é uma verificação pendente.
+> **Estado atual.** Todo o caminho é testado automaticamente com modelos falsos
+> e com o modo offline. Com o modelo real, houve uma primeira rodada manual de
+> 6 perguntas (terminal e página), todas respondidas. A avaliação com o gabarito
+> usando o modelo real, e portanto a comparação entre agente e RAG, ainda não foi feita.
 
 ## Requisitos
 

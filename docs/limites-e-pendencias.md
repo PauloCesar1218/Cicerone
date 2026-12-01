@@ -25,18 +25,24 @@ Todos os testes são determinísticos: não usam rede, chave de API nem relógio
 
 ## 2. Verificações pendentes
 
-### 2.1 A API real do modelo nunca foi chamada
+### 2.1 O modelo real foi usado só em uma rodada manual
 
-Não havia chave de API na máquina durante o desenvolvimento. Tudo o que depende
-do comportamento do modelo de verdade está **sem verificação**:
+Durante o desenvolvimento não havia chave de API. Em 2026-11-30, com a chave
+configurada pelo desenvolvedor, houve uma rodada manual de 6 perguntas sobre o
+repositório de exemplo: 1 pelo terminal e 5 pela página, com as duas
+estratégias. O que essa rodada mostrou:
 
-- se a API aceita o pedido como ele é montado (modelo `claude-opus-5-5`, esforço
-  `medium`, 16.000 tokens de saída, marcação de cache). O formato do pedido está
-  fixado por teste e conferido contra os tipos do SDK, mas não contra a API;
-- se o modelo usa a ferramenta `responder` como o prompt pede, e com que frequência
-  devolve resposta em texto solto ou em formato inválido;
-- a qualidade das respostas e das abstenções;
-- custo e tempo por pergunta;
+- a API aceita o pedido como ele é montado (modelo `claude-opus-5-5`, esforço
+  `medium`, marcação de cache);
+- nas 6 perguntas, o modelo entregou a resposta pela ferramenta `responder`, com
+  todas as citações das afirmações aceitas verificadas;
+- o tempo por pergunta ficou entre cerca de 7 e 40 segundos.
+
+O que continua sem verificação:
+
+- a qualidade das respostas e das abstenções em escala: 6 perguntas não são uma medida;
+- **o custo**: o total de tokens de entrada mostrado está errado, porque não soma
+  os tokens lidos do cache e gravados nele (ver 3.7);
 - as mensagens para erros reais da API, como chave recusada e limite de uso.
 
 ### 2.2 Comparação entre agente e RAG
@@ -198,7 +204,23 @@ aguardam revisão. O estado de cada uma está no registro.
   `.gitignore` dele não é interpretado: vale uma lista fixa de pastas ignoradas,
   como `node_modules` e `dist`.
 
-### 3.7 Arquivos e uso
+### 3.7 Achados da primeira rodada com o modelo real
+
+- **Tokens de entrada subestimados.** Com a marcação de cache, a API informa à
+  parte os tokens lidos do cache e os gravados nele. O Cicerone só soma o campo
+  de entrada comum, e mostrou de 4 a 12 tokens de entrada por pergunta, um
+  número sem relação com o custo real. Os tokens de saída estão certos. Não corrigido.
+- **Opção `(?i)` no grep.** O modelo usou mais de uma vez a forma `(?i)` para
+  ignorar maiúsculas, que as expressões regulares do JavaScript não aceitam. A
+  ferramenta devolveu erro, e o modelo repetiu a busca com a opção `ignore_case`
+  ou com classes de caracteres. Custou rodadas, mas não errou a resposta.
+- **Armadilha respondida com "não existe".** Para "Qual é o prazo de empréstimo
+  de DVDs?", o modelo não se absteve: respondeu que o repositório não define
+  esse prazo, com citações verificadas. A resposta está certa, mas a avaliação
+  automática conta qualquer resposta a uma armadilha como erro. A métrica, e não
+  o modelo, é que precisa de revisão.
+
+### 3.8 Arquivos e uso
 
 - Arquivos binários, fora de UTF-8 ou maiores que 512 KiB não são vistos.
 - O índice cobre no máximo 5.000 arquivos e 64 MiB. Acima disso, o índice fica

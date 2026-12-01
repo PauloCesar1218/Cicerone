@@ -939,3 +939,53 @@ Pedido literal do desenvolvedor:
 Tradução: não temos mais tempo; faça o commit de tudo e envie para este repositório.
 
 A pedido do desenvolvedor, por falta de tempo, os Prompts 5 e 6 e as correções das revisões (Prompts 4 e 5) entraram em um único commit, sem a revisão individual do diff do Prompt 6 e do diff das correções do Prompt 5. Antes do commit: verificação de tipos sem erros e 467 testes aprovados. A verificação de quebra das correções do Prompt 5 não foi rodada. O arquivo `.env` não entra no Git.
+
+## Primeira execução com o modelo real (2026-11-30)
+
+**Pedido do desenvolvedor (literal):**
+
+> Ok, the APi key is in I need you to run real click through tests over it to make sure it works while I record the video
+
+Tradução feita pela IA: a chave de API está configurada; rode testes reais, clicando na página, para garantir que funciona enquanto eu gravo o vídeo.
+
+**Antes de usar o modelo real.** A verificação de quebra das correções do Prompt 5 estava rodando, alterando arquivos de código de propósito. A IA a interrompeu (26 alterações concluídas, todas acusadas pelos testes), desfez a alteração que ficou em andamento em `src/agent/ledger.ts`, conferiu que os 92 arquivos de código, testes e exemplo voltaram a ser idênticos, por checksum, ao estado em que os 467 testes passaram, e apagou uma pasta temporária deixada pela interrupção. Sem isso, a página poderia carregar uma versão quebrada de propósito durante a gravação. A verificação de quebra precisa ser rodada de novo.
+
+A IA conferiu a chave sem exibi-la: o `.env` do Cicerone existe, tem a linha da chave preenchida e é ignorado pelo Git. O repositório analisado foi o de exemplo, `eval/corpus/biblioteca`, para que nenhum arquivo do desenvolvedor fosse enviado à API.
+
+**O que foi feito:** 6 perguntas, todas com o modelo `claude-opus-5-5` e esforço `medium`.
+
+| # | Onde | Estratégia | Pergunta | Resultado |
+|---|---|---|---|---|
+| 1 | Terminal | Agente | Qual é o prazo de devolução de um livro? | 3 rodadas, 4 citações verificadas, cerca de 7 s |
+| 2 | Página | Agente | Como a multa por atraso é calculada? | 3 rodadas, 6 verificadas; 1 afirmação descartada como "não lida" (citava 9 linhas de um teste, das quais o modelo tinha recebido 5) |
+| 3 | Página | Agente | Visão geral (botão) | 5 rodadas, leu os 8 arquivos, 14 verificadas; apontou uma divergência real entre um comentário e o código de `renovar` |
+| 4 | Página | Agente | Visão geral + DVDs, misturadas por erro de clique da IA | Respondeu às duas partes, sem inventar prazo para DVDs |
+| 5 | Página | Agente | Qual é o prazo de empréstimo de DVDs? | 4 rodadas; respondeu que o repositório não define esse prazo, com 4 verificadas |
+| 6 | Página | RAG | Como a multa por atraso é calculada? | 1 chamada, 5 verificadas, incluindo a afirmação sobre os testes que o agente teve descartada |
+
+O console do navegador ficou sem erros, e o servidor não registrou falhas.
+
+**Achados:**
+
+1. **Tokens de entrada errados.** A página e o terminal mostraram de 4 a 12 tokens de entrada por pergunta. Com a marcação de cache, a API informa à parte os tokens lidos do cache e os gravados nele, e o Cicerone só soma o campo de entrada comum. O custo mostrado fica muito abaixo do real; os tokens de saída estão certos. A IA não corrigiu durante a gravação e deixou a decisão ao desenvolvedor.
+2. **`(?i)` no grep.** O modelo usou três vezes a forma `(?i)` para ignorar maiúsculas, que o JavaScript não aceita. A ferramenta devolveu erro e o modelo refez a busca de outro jeito.
+3. **Armadilha respondida com "não existe".** Na pergunta 5, o modelo não usou a abstenção: respondeu, com citações, que o prazo não existe. A resposta está certa, mas a avaliação automática do Prompt 6 a contaria como erro.
+4. **Agente e RAG na mesma pergunta (2 e 6).** O agente leu menos e descartou uma afirmação sem evidência suficiente; a linha de base recebeu 133 linhas de uma vez e verificou essa afirmação. Um único par de perguntas não permite concluir qual estratégia é melhor.
+
+**Problema de processo.** Na pergunta 4, a IA tentou apagar a pergunta anterior com o atalho de selecionar tudo, que não funcionou na caixa de texto, e enviou as duas perguntas juntas. Nas seguintes, trocou o texto da caixa diretamente.
+
+**O que não foi feito:** a avaliação com o gabarito usando o modelo real (20 perguntas por estratégia), que tem custo e depende de autorização do desenvolvedor.
+
+## Relatório técnico (2026-11-30)
+
+**Pedido do desenvolvedor (literal):**
+
+> Let's right the technical report now, There i need you to add the prompts I used, the decisions I made, my impact as the developer of this project and my dominion over the AI (you) presented in this project. I need you to write this doc quickly and with no verbosity, it needs to be readable, so if you write hundreds of lines, nobody will ever read that, so keep it simple
+
+Tradução feita pela IA: vamos escrever o relatório técnico agora. Inclua os prompts que usei, as decisões que tomei, o meu impacto como desenvolvedor deste projeto e o meu domínio sobre a IA. Escreva rápido e sem prolixidade; precisa ser legível, porque centenas de linhas ninguém lê.
+
+A IA redigiu `docs/relatorio-tecnico.md`, com cerca de 110 linhas, só a partir deste registro. Conferiu os seis prompts contra este registro, caractere por caractere, e os números citados (467 testes; 202 de 202 alterações detectadas na última rodada completa da verificação de quebra). O relatório declara que foi redigido com auxílio do Claude Code e diz que o Prompt 6 entrou sem revisão individual. Disciplina e professor ficaram para o desenvolvedor preencher.
+
+**Pedido de commit e envio (literal):**
+
+> commit and push
