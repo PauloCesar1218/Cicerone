@@ -3,8 +3,8 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { isMissingFileError, isPathInside, resolveLinks } from "../repo/confinement.ts";
-import type { RepoRoot } from "../repo/confinement.ts";
+import { isMissingFileError } from "../workspace/confinement.ts";
+import type { Workspace } from "../workspace/workspace.ts";
 import type { Bm25Index } from "./bm25.ts";
 import type { IndexSettings } from "./settings.ts";
 
@@ -14,7 +14,7 @@ export const APP_NAME = "cicerone";
  * forma de dividir o texto em trechos ou em termos: um índice de outra versão
  * nunca é reaproveitado.
  */
-export const CACHE_VERSION = 1;
+export const CACHE_VERSION = 2;
 const CACHE_FILE_NAME = "index.json";
 
 export function cacheFilePath(directory: string): string {
@@ -67,13 +67,13 @@ interface SerializedCache {
  * Ordem de escolha: `override`, variável de ambiente, pasta de cache do usuário.
  * Recusa qualquer destino dentro do repositório analisado, mesmo através de link simbólico.
  */
-export async function resolveCacheDirectory(root: RepoRoot, override?: string): Promise<string> {
+export async function resolveCacheDirectory(workspace: Workspace, override?: string): Promise<string> {
   const base = override || process.env[CACHE_DIR_VARIABLE] || defaultCacheBase();
-  const repositoryKey = createHash("sha256").update(root.absolutePath).digest("hex").slice(0, 16);
-  const resolvedBase = await resolveLinks(path.resolve(base));
-  const directory = path.join(resolvedBase.path, repositoryKey);
+  const repositoryKey = createHash("sha256").update(workspace.root).digest("hex").slice(0, 16);
+  const directory = path.join(path.resolve(base), repositoryKey);
 
-  if (isPathInside(root.absolutePath, directory)) {
+  // O Workspace confere com os links simbólicos resolvidos.
+  if (await workspace.contains(directory)) {
     throw new CacheLocationError(
       `O cache não pode ficar dentro do repositório analisado: ${directory}`,
     );
@@ -81,10 +81,10 @@ export async function resolveCacheDirectory(root: RepoRoot, override?: string): 
   return directory;
 }
 
-export async function saveCache(directory: string, root: RepoRoot, cache: IndexCache): Promise<string> {
+export async function saveCache(directory: string, workspace: Workspace, cache: IndexCache): Promise<string> {
   const serialized: SerializedCache = {
     version: CACHE_VERSION,
-    root: root.absolutePath,
+    root: workspace.root,
     createdAt: cache.createdAt,
     settings: cache.settings,
     files: cache.files,
@@ -101,7 +101,7 @@ export async function saveCache(directory: string, root: RepoRoot, cache: IndexC
   return target;
 }
 
-export async function loadCache(directory: string, root: RepoRoot): Promise<IndexCache> {
+export async function loadCache(directory: string, workspace: Workspace): Promise<IndexCache> {
   let raw: string;
   try {
     raw = await readFile(cacheFilePath(directory), "utf8");
@@ -124,7 +124,7 @@ export async function loadCache(directory: string, root: RepoRoot): Promise<Inde
   if (!isSerializedCache(parsed)) {
     throw new IndexUnavailableError("O cache do índice tem formato desconhecido. Execute `index` novamente.");
   }
-  if (parsed.version !== CACHE_VERSION || parsed.root !== root.absolutePath) {
+  if (parsed.version !== CACHE_VERSION || parsed.root !== workspace.root) {
     throw new IndexUnavailableError(
       "O cache do índice é de outra versão ou de outro repositório. Execute `index` novamente.",
     );

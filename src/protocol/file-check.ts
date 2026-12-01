@@ -13,7 +13,10 @@ export const AUDIENCE_META_KEY = "cicerone/audience";
 export const HARNESS_AUDIENCE = "harness";
 
 export const fileCheckShape = {
-  /** `false` quando o arquivo não existe ou não pode ser lido pelas ferramentas. */
+  /**
+   * `false` quando o caminho não pôde ser verificado: o arquivo não existe ou as
+   * ferramentas se recusam a lê-lo. A resposta não diz qual dos dois.
+   */
   available: z.boolean(),
   /** Caminho relativo à raiz, na forma usada pelas ferramentas de leitura. */
   path: z.string(),

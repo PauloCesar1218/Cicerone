@@ -5,15 +5,17 @@ import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 
 import { buildIndex } from "../src/index/indexer.ts";
-import { openRepoRoot } from "../src/repo/confinement.ts";
+import { Workspace } from "../src/workspace/workspace.ts";
 import { createToolContext } from "../src/tools/context.ts";
 import type { ToolContext } from "../src/tools/context.ts";
 import { fileCheck } from "../src/tools/file-check.ts";
 import { grepTool, MAX_PATTERN_CHARS } from "../src/tools/grep.ts";
 import { listTool } from "../src/tools/list.ts";
-import { MAX_RESULT_CHARS } from "../src/tools/output.ts";
+import { MAX_LINE_CHARS, MAX_RESULT_CHARS } from "../src/tools/output.ts";
 import { MAX_READ_LINES, readTool } from "../src/tools/read.ts";
 import { searchTool } from "../src/tools/search.ts";
+import { maskedToken } from "../src/workspace/masking.ts";
+import { FAKE_TOKENS } from "./fake-tokens.ts";
 import { makeTempDir, numberedLines, snapshot, writeTree } from "./helpers.ts";
 
 const APP = numberedLines(250, {
@@ -38,8 +40,8 @@ async function setup(t: TestContext): Promise<{ context: ToolContext; base: stri
     ".env": "SENHA_SUPERSECRETA=abc123\n",
     "node_modules/pacote/index.js": "module.exports = 'abrirConta';\n",
   });
-  const root = await openRepoRoot(repo);
-  const context = createToolContext(root, { cacheDir: path.join(base, "cache"), grepTimeoutMs: 400 });
+  const workspace = await Workspace.open(repo);
+  const context = createToolContext(workspace, { cacheDir: path.join(base, "cache"), grepTimeoutMs: 400 });
   return { context, base };
 }
 
@@ -94,6 +96,12 @@ describe("ferramenta read", () => {
       "13 |   return criarConta(titular);",
     ]);
     assert.deepEqual(output.evidence, [{ path: "src/app.ts", startLine: 11, endLine: 13 }]);
+    // O texto de cada linha, exatamente como aparece no resultado.
+    assert.deepEqual(output.lines, [
+      { path: "src/app.ts", line: 11, text: "// linha 11" },
+      { path: "src/app.ts", line: 12, text: "export function abrirConta(titular: string) {" },
+      { path: "src/app.ts", line: 13, text: "  return criarConta(titular);" },
+    ]);
   });
 
   test("sem intervalo, lê do início até o limite de linhas e diz como continuar", async (t) => {
@@ -119,7 +127,36 @@ describe("ferramenta read", () => {
       .map(Number);
     assert.equal(shownNumbers.at(-1), range.endLine);
     assert.equal(shownNumbers.length, range.endLine);
+    assert.deepEqual(
+      output.lines.map((shown) => shown.line),
+      shownNumbers,
+    );
     assert.match(output.text, new RegExp(`peça start_line=${range.endLine + 1}\\.`));
+  });
+
+  test("linha longa no grep e na busca: o texto registrado também é o cortado", async (t) => {
+    const { context } = await setup(t);
+    const long = `export const marcadorLongo = "${"b".repeat(MAX_LINE_CHARS)}";`;
+    await writeTree(context.workspace.root, { "longa-grep.ts": `${long}\n` });
+    await buildIndex(context.workspace, { cacheDir: context.cacheDir });
+
+    const expected = `${long.slice(0, MAX_LINE_CHARS)}…`;
+    const grep = await grepTool(context, { pattern: "marcadorLongo" });
+    const search = await searchTool(context, { query: "marcadorLongo" });
+
+    assert.deepEqual(grep.lines, [{ path: "longa-grep.ts", line: 1, text: expected }]);
+    assert.deepEqual(search.lines, [{ path: "longa-grep.ts", line: 1, text: expected }]);
+  });
+
+  test("linha longa: o texto registrado é o cortado, igual ao que aparece no resultado", async (t) => {
+    const { context } = await setup(t);
+    await writeTree(context.workspace.root, { "longa.ts": `${"a".repeat(MAX_LINE_CHARS + 50)}\n` });
+    const output = await readTool(context, { path: "longa.ts" });
+
+    const shown = output.lines[0]?.text ?? "";
+    // O modelo recebe a linha cortada; é ela, e não a linha inteira, que fica registrada.
+    assert.equal(shown, `${"a".repeat(MAX_LINE_CHARS)}…`);
+    assert.ok(output.text.split("\n").includes(`1 | ${shown}`));
   });
 
   test("linha inicial além do fim do arquivo é erro", async (t) => {
@@ -213,6 +250,11 @@ describe("ferramenta grep", () => {
       { path: "docs/guia.md", startLine: 3, endLine: 3 },
       { path: "src/app.ts", startLine: 12, endLine: 13 },
     ]);
+    assert.deepEqual(output.lines, [
+      { path: "docs/guia.md", line: 3, text: "Para abrir uma conta use abrirConta." },
+      { path: "src/app.ts", line: 12, text: "export function abrirConta(titular: string) {" },
+      { path: "src/app.ts", line: 13, text: "  return criarConta(titular);" },
+    ]);
   });
 
   test("aceita expressão regular", async (t) => {
@@ -296,7 +338,7 @@ describe("ferramenta grep", () => {
 describe("ferramenta search", () => {
   test("devolve trechos com linhas de amostra, que valem como evidência", async (t) => {
     const { context } = await setup(t);
-    await buildIndex(context.root, { cacheDir: context.cacheDir });
+    await buildIndex(context.workspace, { cacheDir: context.cacheDir });
     const output = await searchTool(context, { query: "abrirConta" });
 
     assert.equal(output.isError, false);
@@ -309,18 +351,39 @@ describe("ferramenta search", () => {
         "    3 | Para abrir uma conta use abrirConta.",
         "src/app.ts:1-40  (pontuação)",
         "    12 | export function abrirConta(titular: string) {",
-        "    13 | return criarConta(titular);",
+        "    13 |   return criarConta(titular);",
       ],
     );
     assert.deepEqual(output.evidence, [
       { path: "docs/guia.md", startLine: 3, endLine: 3 },
       { path: "src/app.ts", startLine: 12, endLine: 13 },
     ]);
+    // O mesmo texto que a leitura e o grep entregam para essas linhas.
+    assert.deepEqual(output.lines, [
+      { path: "docs/guia.md", line: 3, text: "Para abrir uma conta use abrirConta." },
+      { path: "src/app.ts", line: 12, text: "export function abrirConta(titular: string) {" },
+      { path: "src/app.ts", line: 13, text: "  return criarConta(titular);" },
+    ]);
+  });
+
+  test("devolve também os trechos em forma de dados, com o intervalo inteiro de cada um", async (t) => {
+    const { context } = await setup(t);
+    await buildIndex(context.workspace, { cacheDir: context.cacheDir });
+    const output = await searchTool(context, { query: "abrirConta" });
+
+    // A linha de base de chamada única usa estes intervalos para ler os trechos.
+    // O intervalo é o do trecho inteiro, e não só o das linhas de amostra:
+    // por isso ele não entra na evidência, que continua sendo só o que foi mostrado.
+    assert.deepEqual(
+      output.hits?.map((hit) => `${hit.path}:${hit.startLine}-${hit.endLine}`),
+      ["docs/guia.md:1-3", "src/app.ts:1-40"],
+    );
+    assert.ok(output.hits?.every((hit) => hit.score > 0));
   });
 
   test("respeita a quantidade máxima de trechos", async (t) => {
     const { context } = await setup(t);
-    await buildIndex(context.root, { cacheDir: context.cacheDir });
+    await buildIndex(context.workspace, { cacheDir: context.cacheDir });
     const output = await searchTool(context, { query: "abrirConta", limit: 1 });
 
     assert.equal(output.text.split("\n").filter((line) => /^\S+:\d+-\d+ /.test(line)).length, 1);
@@ -328,10 +391,16 @@ describe("ferramenta search", () => {
 
   test("sem resultado não é erro e não gera evidência", async (t) => {
     const { context } = await setup(t);
-    await buildIndex(context.root, { cacheDir: context.cacheDir });
+    await buildIndex(context.workspace, { cacheDir: context.cacheDir });
     const output = await searchTool(context, { query: "kubernetes" });
 
-    assert.deepEqual(output, { text: 'Nenhum trecho encontrado para "kubernetes".', evidence: [], isError: false });
+    assert.deepEqual(output, {
+      text: 'Nenhum trecho encontrado para "kubernetes".',
+      evidence: [],
+      lines: [],
+      isError: false,
+      hits: [],
+    });
   });
 
   test("sem índice, devolve erro que orienta a indexar", async (t) => {
@@ -345,15 +414,91 @@ describe("ferramenta search", () => {
 describe("todas as ferramentas", () => {
   test("não alteram nada no repositório", { timeout: 5000 }, async (t) => {
     const { context } = await setup(t);
-    const before = await snapshot(context.root.absolutePath);
+    const before = await snapshot(context.workspace.root);
 
-    await buildIndex(context.root, { cacheDir: context.cacheDir });
+    await buildIndex(context.workspace, { cacheDir: context.cacheDir });
     await listTool(context, {});
     await readTool(context, { path: "src/app.ts" });
     await grepTool(context, { pattern: "abrirConta" });
     await grepTool(context, { pattern: "(a+)+$", path: "armadilha.txt" });
     await searchTool(context, { query: "abrirConta" });
 
-    assert.deepEqual(await snapshot(context.root.absolutePath), before);
+    assert.deepEqual(await snapshot(context.workspace.root), before);
+  });
+});
+
+describe("ferramentas: tokens mascarados e .ciceroneignore", () => {
+  const TOKEN = FAKE_TOKENS.GitHub;
+  const MASK = maskedToken("GitHub");
+
+  /** Um arquivo com token, um arquivo escondido pelo .ciceroneignore e um arquivo comum. */
+  async function setupGuarded(t: TestContext): Promise<ToolContext> {
+    const base = await makeTempDir(t);
+    const repo = path.join(base, "repo");
+    await mkdir(repo);
+    await writeTree(repo, {
+      "src/config.ts": `export const url = "https://exemplo.test";\nexport const token = "${TOKEN}";\n`,
+      "src/app.ts": "export const app = 1;\n",
+      "interno/planos.md": "plano confidencial de lancamento\n",
+      ".ciceroneignore": "interno/\n",
+    });
+    const context = createToolContext(await Workspace.open(repo), { cacheDir: path.join(base, "cache") });
+    await buildIndex(context.workspace, { cacheDir: context.cacheDir });
+    return context;
+  }
+
+  test("read mostra a linha com o token trocado pela máscara", async (t) => {
+    const context = await setupGuarded(t);
+    const output = await readTool(context, { path: "src/config.ts" });
+
+    assert.equal(output.text.includes(TOKEN), false);
+    assert.match(output.text, /^2 \| export const token = "\[token mascarado: GitHub\]";$/m);
+  });
+
+  test("grep procura no texto mascarado: não acha o token e nunca o mostra", async (t) => {
+    const context = await setupGuarded(t);
+    const byPrefix = await grepTool(context, { pattern: "ghp_" });
+    const byToken = await grepTool(context, { pattern: TOKEN });
+    const byWord = await grepTool(context, { pattern: "token =" });
+
+    assert.match(byPrefix.text, /^Nenhuma linha encontrada/);
+    assert.match(byToken.text, /^Nenhuma linha encontrada/);
+    assert.equal(byWord.text, `src/config.ts:2: export const token = "${MASK}";`);
+    assert.equal(byWord.text.includes(TOKEN), false);
+  });
+
+  test("search não acha o token e mostra a linha mascarada", async (t) => {
+    const context = await setupGuarded(t);
+    const byToken = await searchTool(context, { query: TOKEN });
+    const byWord = await searchTool(context, { query: "token" });
+
+    assert.match(byToken.text, /^Nenhum trecho encontrado/);
+    assert.equal(byWord.text.includes(TOKEN), false);
+    assert.ok(byWord.text.includes(MASK));
+  });
+
+  test("o que o .ciceroneignore esconde some de todas as ferramentas", async (t) => {
+    const context = await setupGuarded(t);
+
+    const listing = await listTool(context, {});
+    assert.doesNotMatch(listing.text, /interno/);
+    assert.match((await listTool(context, { directory: "interno" })).text, /^Caminho indisponível/);
+    assert.match((await readTool(context, { path: "interno/planos.md" })).text, /^Caminho indisponível/);
+    assert.match((await grepTool(context, { pattern: "confidencial" })).text, /^Nenhuma linha encontrada/);
+    assert.match((await grepTool(context, { pattern: "plano", path: "interno" })).text, /^Caminho indisponível/);
+    assert.match((await searchTool(context, { query: "confidencial lancamento" })).text, /^Nenhum trecho encontrado/);
+    assert.deepEqual(await fileCheck(context, "interno/planos.md"), {
+      available: false,
+      path: "interno/planos.md",
+      lineCount: 0,
+    });
+  });
+
+  test("um arquivo escondido recebe a mesma resposta que um inexistente", async (t) => {
+    const context = await setupGuarded(t);
+    const hidden = await readTool(context, { path: "interno/planos.md" });
+    const missing = await readTool(context, { path: "interno/nao-existe.md" });
+
+    assert.equal(hidden.text.replace("interno/planos.md", "<caminho>"), missing.text.replace("interno/nao-existe.md", "<caminho>"));
   });
 });

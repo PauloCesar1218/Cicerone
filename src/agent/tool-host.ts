@@ -1,4 +1,4 @@
-import type { EvidenceRange } from "../protocol/evidence.ts";
+import type { EvidenceRange, SearchHit, ShownLine } from "../protocol/evidence.ts";
 import type { FileCheck } from "../protocol/file-check.ts";
 import type { ModelTool } from "./model.ts";
 
@@ -9,6 +9,10 @@ export interface ToolOutcome {
   readonly isError: boolean;
   /** Linhas de arquivos que aparecem em `text`. */
   readonly evidence: readonly EvidenceRange[];
+  /** O texto de cada uma dessas linhas, como aparece em `text`. */
+  readonly lines?: readonly ShownLine[] | undefined;
+  /** Só na busca: os trechos encontrados, em ordem de relevância. */
+  readonly hits?: readonly SearchHit[] | undefined;
 }
 
 /**

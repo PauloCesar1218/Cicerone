@@ -89,6 +89,8 @@ export async function connectToolHost(transport: Transport): Promise<McpToolHost
         text,
         isError: result.isError === true,
         evidence: structured.success ? structured.data.evidence : [],
+        lines: structured.success ? structured.data.lines : undefined,
+        hits: structured.success ? structured.data.hits : undefined,
       };
     },
 

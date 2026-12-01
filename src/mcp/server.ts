@@ -3,7 +3,7 @@ import type { CallToolResult, ToolAnnotations } from "@modelcontextprotocol/sdk/
 import { z } from "zod";
 
 import { APP_NAME } from "../index/cache.ts";
-import { toolStructuredContentShape } from "../protocol/evidence.ts";
+import { searchStructuredContentShape, toolStructuredContentShape } from "../protocol/evidence.ts";
 import {
   AUDIENCE_META_KEY,
   FILE_CHECK_TOOL_NAME,
@@ -55,10 +55,20 @@ export function createRepoMcpServer(context: ToolContext): McpServer {
           .optional()
           .describe(`Quantidade máxima de trechos. Padrão: ${DEFAULT_SEARCH_TOOL_LIMIT}.`),
       },
-      outputSchema: toolStructuredContentShape,
+      outputSchema: searchStructuredContentShape,
       annotations: READ_ONLY,
     },
-    async (input) => toMcpResult(await searchTool(context, input)),
+    async (input) => {
+      const output = await searchTool(context, input);
+      return {
+        ...toMcpResult(output),
+        structuredContent: {
+          evidence: [...output.evidence],
+          lines: [...output.lines],
+          hits: [...(output.hits ?? [])],
+        },
+      };
+    },
   );
 
   server.registerTool(
@@ -142,7 +152,7 @@ export function createRepoMcpServer(context: ToolContext): McpServer {
 function toMcpResult(output: ToolOutput): CallToolResult {
   return {
     content: [{ type: "text", text: output.text }],
-    structuredContent: { evidence: [...output.evidence] },
+    structuredContent: { evidence: [...output.evidence], lines: [...output.lines] },
     isError: output.isError,
   };
 }

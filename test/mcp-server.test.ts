@@ -66,13 +66,21 @@ describe("servidor MCP por stdio", () => {
     assert.equal(read.isError, false);
     assert.match(read.text, /45 \| export function calcularJurosCompostos\(\) \{\}/);
     assert.deepEqual(read.evidence, [{ path: "src/pagamento.ts", startLine: 44, endLine: 46 }]);
+    // O texto de cada linha vem junto, em forma de dados, igual ao que o modelo recebe.
+    assert.deepEqual(read.lines, [
+      { path: "src/pagamento.ts", line: 44, text: "// linha 44" },
+      { path: "src/pagamento.ts", line: 45, text: "export function calcularJurosCompostos() {}" },
+      { path: "src/pagamento.ts", line: 46, text: "// linha 46" },
+    ]);
 
     const grep = await host.callTool("grep", { pattern: "calcular\\w+" });
     assert.deepEqual(grep.evidence, [{ path: "src/pagamento.ts", startLine: 45, endLine: 45 }]);
+    assert.deepEqual(grep.lines, [{ path: "src/pagamento.ts", line: 45, text: "export function calcularJurosCompostos() {}" }]);
 
     // O índice é criado pelo servidor ao iniciar, então a busca funciona sem preparo.
     const search = await host.callTool("search", { query: "calcularJurosCompostos" });
     assert.match(search.text, /^src\/pagamento\.ts:41-60 /);
+    assert.deepEqual(search.lines, [{ path: "src/pagamento.ts", line: 45, text: "export function calcularJurosCompostos() {}" }]);
 
     const list = await host.callTool("list", {});
     assert.match(list.text, /src\/ {2}\(1 arquivo\(s\)\)/);

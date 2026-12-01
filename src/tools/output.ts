@@ -1,4 +1,4 @@
-import type { EvidenceRange } from "../protocol/evidence.ts";
+import type { EvidenceRange, SearchHit, ShownLine } from "../protocol/evidence.ts";
 
 /** Tamanho máximo, em caracteres, do texto devolvido por uma chamada de ferramenta. */
 export const MAX_RESULT_CHARS = 8000;
@@ -11,11 +11,15 @@ export interface ToolOutput {
   readonly text: string;
   /** Linhas de arquivos que aparecem em `text`. */
   readonly evidence: readonly EvidenceRange[];
+  /** O texto de cada uma dessas linhas, exatamente como aparece em `text`. */
+  readonly lines: readonly ShownLine[];
   readonly isError: boolean;
+  /** Só na busca: os trechos encontrados, em ordem de relevância. */
+  readonly hits?: readonly SearchHit[] | undefined;
 }
 
 export function toolError(message: string): ToolOutput {
-  return { text: message, evidence: [], isError: true };
+  return { text: message, evidence: [], lines: [], isError: true };
 }
 
 /**
@@ -39,6 +43,7 @@ export function clipLine(line: string): string {
 export class OutputBuilder {
   readonly #lines: string[] = [];
   readonly #evidence: EvidenceRange[] = [];
+  readonly #shown: ShownLine[] = [];
   #chars = 0;
   #full = false;
 
@@ -49,22 +54,26 @@ export class OutputBuilder {
 
   /**
    * Acrescenta uma linha de texto, se couber. `shown` indica a linha de arquivo
-   * que ela exibe. Depois da primeira recusa, nada mais entra.
+   * que ela exibe e o texto dessa linha como aparece em `line`. Depois da
+   * primeira recusa, nada mais entra.
    */
-  add(line: string, shown?: { readonly path: string; readonly line: number }): boolean {
+  add(line: string, shown?: ShownLine): boolean {
     if (this.#full || this.#chars + line.length + 1 > MAX_RESULT_CHARS - NOTE_RESERVE) {
       this.#full = true;
       return false;
     }
     this.#lines.push(line);
     this.#chars += line.length + 1;
-    if (shown !== undefined) this.#record(shown.path, shown.line);
+    if (shown !== undefined) {
+      this.#record(shown.path, shown.line);
+      this.#shown.push({ path: shown.path, line: shown.line, text: shown.text });
+    }
     return true;
   }
 
   build(note?: string): ToolOutput {
     const lines = note === undefined ? this.#lines : [...this.#lines, "", note];
-    return { text: lines.join("\n"), evidence: this.#evidence, isError: false };
+    return { text: lines.join("\n"), evidence: this.#evidence, lines: this.#shown, isError: false };
   }
 
   /** Junta linhas consecutivas do mesmo arquivo em um único intervalo. */

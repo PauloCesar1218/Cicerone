@@ -46,8 +46,10 @@ export const answerTool: ModelTool = {
 /**
  * Estado de uma citação depois da conferência, feita só por código:
  *
- * - "invalid": o arquivo não existe ou não pode ser lido, as linhas passam do
- *   fim do arquivo, ou o intervalo está invertido.
+ * - "invalid": o caminho não pôde ser verificado pelas ferramentas, as linhas
+ *   passam do fim do arquivo, ou o intervalo está invertido. "Não verificável"
+ *   não quer dizer inexistente: a conferência não distingue um arquivo que não
+ *   existe de um que as ferramentas se recusam a ler.
  * - "not_read": o arquivo e as linhas existem, mas menos de 80% das linhas
  *   citadas foram entregues ao modelo.
  * - "verified": o arquivo e as linhas existem e pelo menos 80% das linhas
@@ -69,8 +71,16 @@ export interface CheckedCitation {
   readonly state: CitationState;
   /** Total de linhas citadas. */
   readonly citedLines: number;
-  /** Linhas citadas que foram entregues ao modelo nesta execução. */
-  readonly deliveredLines: number;
+  /**
+   * Linhas citadas que foram entregues ao modelo nesta execução, segundo o
+   * livro de evidências. Vale também para citações inválidas: um arquivo
+   * apagado ou encurtado depois da leitura continua tendo sido entregue.
+   *
+   * `undefined` quando a contagem não se aplica ou não pode ser conhecida: o
+   * intervalo está invertido, ou o servidor não confirmou o caminho e o livro
+   * de evidências não tem nenhuma linha sob o caminho como foi citado.
+   */
+  readonly deliveredLines: number | undefined;
   /** Por que a citação é inválida. Só tem valor no estado "invalid". */
   readonly invalidReason: InvalidReason | undefined;
   /** Linhas que o arquivo tem no disco, quando ele pôde ser conferido. */
@@ -182,27 +192,45 @@ async function checkCitation(
   ledger: EvidenceLedger,
   checkOnce: (path: string) => Promise<FileCheck | undefined>,
 ): Promise<CheckedCitation> {
-  const invalid = (reason: InvalidReason, fileLineCount?: number): CheckedCitation => ({
+  const invalid = (
+    reason: InvalidReason,
+    deliveredLines: number | undefined,
+    fileLineCount?: number,
+  ): CheckedCitation => ({
     ...cited,
     state: "invalid",
     citedLines: Math.max(0, cited.endLine - cited.startLine + 1),
-    deliveredLines: 0,
+    deliveredLines,
     invalidReason: reason,
     fileLineCount,
   });
 
-  if (cited.endLine < cited.startLine) return invalid("inverted_range");
+  // Sem um intervalo válido não há linhas a contar.
+  if (cited.endLine < cited.startLine) return invalid("inverted_range", undefined);
 
   // 1. O arquivo e as linhas existem no disco, agora?
   const check = await checkOnce(cited.path);
-  if (check === undefined) return invalid("check_failed");
-  if (!check.available) return invalid("file_unavailable");
-  if (cited.endLine > check.lineCount) return invalid("lines_out_of_range", check.lineCount);
+  if (check === undefined || !check.available) {
+    // O servidor não confirmou o caminho, então o livro de evidências é
+    // consultado com o caminho como foi citado. Se há linhas sob ele, o modelo
+    // as recebeu, e isso continua verdade mesmo que o arquivo tenha sido
+    // apagado depois. Zero não é informado: o arquivo pode ter sido lido sob
+    // outra forma do mesmo caminho, e o campo não deve afirmar o que não se sabe.
+    const underCitedPath = ledger.deliveredLines(cited);
+    return invalid(
+      check === undefined ? "check_failed" : "file_unavailable",
+      underCitedPath > 0 ? underCitedPath : undefined,
+    );
+  }
 
   // 2. Que parte das linhas citadas foi entregue ao modelo? O caminho usado é o
   // que o servidor devolve, igual ao das ferramentas de leitura.
   const citedLines = cited.endLine - cited.startLine + 1;
   const deliveredLines = ledger.deliveredLines({ ...cited, path: check.path });
+  // Um arquivo encurtado depois da leitura torna a citação inválida, mas não
+  // muda o que foi entregue: a contagem é a real.
+  if (cited.endLine > check.lineCount) return invalid("lines_out_of_range", deliveredLines, check.lineCount);
+
   // Comparação com inteiros, para o limite de 80% ser exato.
   const enough = deliveredLines * 100 >= citedLines * MIN_VERIFIED_COVERAGE_PERCENT;
 

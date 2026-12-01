@@ -668,3 +668,274 @@ Commit feito pela IA: `9374a66`, com o código e os testes do Prompt 4 como fora
 As correções da revisão (os textos de caminho não verificável e de filtro, e a contagem de `deliveredLines`) não entraram nesse commit. A IA havia recomendado deixá-las para o commit do Prompt 5, porque tocam em arquivos criados nele, e o desenvolvedor aprovou o commit depois dessa recomendação. Elas estão no código atual, testadas, e entram no Git com o Prompt 5.
 
 Este registro, até o fim desta seção, entrou no commit seguinte.
+
+## Prompt 5 (2026-11-30)
+
+**Prompt (literal):**
+
+> Centralize acesso a arquivos no `Workspace`: rejeite caminhos fora da raiz e escapes por link simbólico, bloqueie credenciais, aplique `.ciceroneignore` e mascare tokens conhecidos. Crie CLI e web sem framework, vinculada apenas a `127.0.0.1`, com citações e etapas visíveis.
+
+**Requisitos fixados pelo desenvolvedor no prompt:**
+
+- Todo acesso a arquivos centralizado em um `Workspace`.
+- O `Workspace` rejeita caminhos fora da raiz e fugas por link simbólico, bloqueia credenciais, aplica o arquivo `.ciceroneignore` e mascara tokens conhecidos.
+- Linha de comando e página web sem framework.
+- A página web vinculada apenas a `127.0.0.1`.
+- Citações e etapas visíveis.
+
+**Contexto:** o desenvolvedor pediu para seguir para este prompt com três pontos em aberto, que a IA listou antes de começar: o Prompt 4 sem aprovação e sem commit, nada entregue ao espaço de trabalho compartilhado, e as duas pastas de cache na pasta pessoal aguardando autorização para serem apagadas. A IA avisou que o Prompt 5 seria construído sobre código do Prompt 4 ainda não revisado e guardou uma cópia do estado final do Prompt 4 antes de editar.
+
+**Resposta relevante da IA:**
+
+A IA implementou o pedido sem perguntas prévias e registrou abaixo, para revisão, as escolhas que fez sozinha.
+
+**O que a IA produziu:**
+
+- `src/workspace/workspace.ts`: a classe `Workspace`, único ponto de acesso aos arquivos do repositório analisado. Tem cinco operações, todas de leitura: listar, ler um caminho vindo de fora, ler um arquivo listado, dar o caminho de um arquivo listado e dizer se um caminho fica dentro da raiz.
+- `src/workspace/text-file.ts`: o único ponto em que os bytes de um arquivo viram texto. É ali que o conteúdo é decodificado, mascarado e tem o hash calculado.
+- `src/workspace/masking.ts`: mascaramento de tokens conhecidos e de chaves privadas.
+- `src/workspace/ignore.ts`: regras do arquivo `.ciceroneignore`.
+- A pasta `src/repo` passou a se chamar `src/workspace`, e o indexador, a busca, as quatro ferramentas, a conferência de citações, o servidor MCP e a linha de comando passaram a ler arquivos só pelo `Workspace`.
+- Página web: `src/web/server.ts` (servidor feito só com o módulo HTTP do Node), `page.ts` (HTML e CSS), `client.ts` (script do navegador, em TypeScript, sem framework), `protocol.ts` e `events.ts`.
+- Linha de comando: comando `web`, e o comando `ask` passou a mostrar cada rodada assim que ela termina.
+- `src/presentation.ts`: os textos de etapas e citações, compartilhados pela linha de comando e pela página.
+
+**Escolhas feitas pela IA nesta etapa, pendentes de revisão do desenvolvedor:**
+
+*Workspace*
+
+1. Um teste de arquitetura lê o código e falha se algum arquivo fora do `Workspace` importar o sistema de arquivos. As exceções são explícitas: o cache do índice, que fica fora do repositório analisado, e a linha de comando, que lê o `.env` do próprio Cicerone e o script da página.
+2. Tudo o que não pode ser lido recebe a mesma resposta, "Caminho indisponível": fora da raiz, fuga por link simbólico, credencial, escondido pelo `.ciceroneignore` e inexistente.
+3. A versão do cache do índice subiu para 2, porque o conteúdo indexado passou a ser o texto mascarado. Índices antigos são refeitos.
+
+*.ciceroneignore*
+
+4. A sintaxe é um subconjunto da do `.gitignore`, escrito à mão, sem dependência nova: comentários, nomes, `pasta/`, padrões com barra ancorados na raiz, `*`, `?` e `**`. Não há negação (`!`) nem classes de caracteres (`[abc]`).
+5. Sem negação por decisão de segurança: o arquivo só pode esconder. Nenhuma regra dele libera credenciais nem o que o Git ignora. Linhas com `!` geram aviso e não são aplicadas.
+6. Vale só o `.ciceroneignore` da raiz do repositório analisado. Ele é lido do disco mesmo que o Git o ignore, e precisa ser um arquivo comum: um link simbólico não é seguido.
+7. Como o arquivo vem do repositório analisado, há limites: 500 regras, 200 caracteres por padrão e 8 curingas por padrão.
+
+*Tokens mascarados*
+
+8. Formatos reconhecidos: Anthropic, OpenAI, GitHub, identificadores de chave da AWS, Slack, Stripe, chaves de API do Google, npm e JWT, além do corpo de chaves privadas. O token é trocado por `[token mascarado: Nome]`.
+9. O mascaramento nunca muda o número de linhas, para os números de linha das citações continuarem valendo.
+10. O mascaramento acontece no ponto único em que bytes viram texto. Por isso o índice, a busca, o `grep`, a leitura e a página recebem o texto já mascarado, e o `grep` procura no texto mascarado. O hash que detecta mudanças é o do conteúdo original.
+11. Nos testes, os tokens falsos são montados por partes, para que nenhum texto com cara de token completo fique escrito no repositório e seja barrado por verificadores de segredos.
+
+*Página web*
+
+12. O script da página é TypeScript compilado pelo compilador TypeScript para a pasta `dist`, como decidido no Prompt 1. Há uma etapa de build: `npm run web -- <repositório>` compila e inicia. A IA descartou a alternativa sem build, a função do Node que remove os tipos na hora, porque ela emite um aviso de recurso experimental.
+13. Além de escutar só em `127.0.0.1`, o servidor recusa pedidos cujo cabeçalho `Host` não é o endereço local e perguntas cuja origem não é a própria página ou que não são JSON. Motivo: uma pergunta custa dinheiro na API, e outros sites abertos no mesmo navegador não devem poder disparar uma.
+14. A página não tem script nem estilo embutidos, a política de segurança de conteúdo só aceita recursos da própria origem, e todo texto vindo do servidor entra na página como texto, nunca como HTML.
+15. Uma pergunta por vez. Cada pergunta inicia um servidor MCP novo, que valida ou reaproveita o índice.
+16. As etapas chegam à página à medida que cada rodada termina.
+17. Para citações verificadas, a página mostra as linhas citadas, buscadas pela ferramenta de leitura do servidor MCP e portanto já mascaradas. Limite: 12 citações e 30 linhas cada.
+18. O botão "Visão geral" envia uma pergunta predefinida pelo mesmo agente, conforme o padrão aprovado no Prompt 1.
+19. Porta padrão 4747, com a opção `--port`. O modelo só é criado na primeira pergunta, de modo que a página abre mesmo sem chave de API.
+
+*Linha de comando*
+
+20. A saída do `ask` mudou de ordem: primeiro as etapas, ao vivo, e depois a resposta.
+
+**Verificação feita pela IA:**
+
+- Verificação de tipos sem erros, tanto do código do servidor quanto do script do navegador, e 344 testes aprovados.
+- Conferência em navegador real: a IA subiu a página de verdade com um modelo roteirizado, fez uma pergunta pelo navegador embutido do aplicativo e viu as etapas aparecerem por rodada, as citações separadas em verificada, não lida e inválida, e as linhas citadas ao abrir uma citação. Não houve erro no console do navegador.
+- Testes de ponta a ponta do comando `web` com o servidor HTTP real, o laço real e o servidor MCP real.
+- Um token falso posto em um arquivo do repositório de teste não aparece no índice gravado, nos resultados de busca, de `grep` e de leitura, no que o modelo recebe nem na página.
+- Teste de mutação com 119 regras quebradas de propósito, uma por vez: 115 detectadas, 3 sobreviventes esperadas por serem verificações redundantes, e 1 lacuna real. A lacuna era o fim de linha do Windows dentro de uma chave privada mascarada, que nenhum teste conferia; a IA acrescentou o teste e a mutação passou a ser detectada. Uma das redundantes é nova: a resolução de links do `.env` na linha de comando, que o `Workspace` agora repete ao decidir se o arquivo está dentro da raiz. Depois do teste, os arquivos de código estavam idênticos byte a byte, nada novo apareceu na pasta pessoal do desenvolvedor, e os 345 testes passaram.
+
+**O que não foi verificado:**
+
+- Nenhuma chamada ao modelo real foi feita, como nas etapas anteriores.
+- A página só foi vista no navegador embutido do aplicativo, no tema escuro. Outros navegadores e o tema claro não foram conferidos visualmente.
+- O desempenho em repositórios grandes não foi medido.
+
+**Problemas encontrados:**
+
+- Ao renomear a pasta `src/repo`, a IA usou um comando do Git que deixa a mudança preparada para commit. Desfez em seguida; nada foi gravado no Git.
+- A refatoração deixou desatualizadas 24 das 88 definições do teste de mutação, que procuravam trechos de código movidos ou reescritos. A IA acrescentou ao roteiro uma conferência que acusa definições sem alvo antes de rodar os testes.
+- Ao escrever as mutações novas, a IA definiu uma que faria o servidor web escutar em todas as interfaces de rede. Trocou por outro endereço local antes de rodar. É a lição do problema anterior com a pasta pessoal: uma versão defeituosa pode fazer o que a correta nunca faria.
+- Também ao escrever as mutações, a IA percebeu que faltavam dois testes e os acrescentou: que o `grep` nunca expõe um token, e que todas as ferramentas respeitam o `.ciceroneignore`.
+- Uma das mutações novas tinha erro de sintaxe e seria "detectada" pelo motivo errado. A IA a corrigiu antes de rodar.
+
+**Limitações conhecidas:**
+
+- O mascaramento só reconhece formatos conhecidos. Senhas comuns, tokens de formato próprio e chaves secretas da AWS não são detectados.
+- O `.ciceroneignore` não aceita negação nem classes de caracteres, e só o da raiz é lido.
+- Fechar a aba do navegador não cancela uma pergunta em andamento: ela vai até o fim e gasta tokens.
+- A página não tem autenticação. A proteção é atender só nesta máquina e só à própria página; outro programa rodando na mesma máquina pode fazer pedidos a ela.
+- A página exige uma etapa de build.
+- O endereço é só o IPv4 `127.0.0.1`. Em sistemas em que `localhost` aponta para IPv6, é preciso usar o endereço numérico.
+
+**Revisão do desenvolvedor:** pendente.
+
+**Preparação da revisão (2026-11-30).** A pedido do desenvolvedor ("Diff do Prompt 5"), depois do commit do Prompt 4, a IA montou o diff do Prompt 5 como foi construído, contra o commit `9374a66`: 42 arquivos com conteúdo alterado e 3 que só mudaram de pasta. Antes, conferiu que a cópia do Prompt 4 é idêntica ao commit e rodou a cópia do Prompt 5 isolada, com uma pasta pessoal temporária: verificação de tipos sem erros, no servidor e no navegador, e 345 testes aprovados.
+
+Ao ler o diff, a IA encontrou uma lacuna não documentada no requisito "rejeite escapes por link simbólico". O confinamento resolve os links e recusa os que saem da raiz, e a leitura confere que o caminho é um arquivo comum. Mas o arquivo é depois aberto pelo caminho, e um link posto no lugar dele entre a conferência e a abertura seria seguido. Explorar isso exige um processo local, com permissão de escrita no repositório, agindo durante a leitura, e esse processo já poderia ler o destino sozinho. A IA documentou a lacuna em `docs/limites-e-pendencias.md` e apresentou ao desenvolvedor a correção possível (abrir sem seguir links e conferir o arquivo já aberto), sem aplicá-la.
+
+**Revisão do desenvolvedor (2026-11-30): o diff do Prompt 5.** O desenvolvedor leu o diff e pediu duas correções antes de aprovar. Palavras literais:
+
+> Encontrei dois pontos para corrigir antes de aprovar o Prompt 5.
+>
+> 1. Há uma brecha entre conferir e abrir o arquivo. O código verifica com `lstat` e depois abre o caminho separadamente. Nesse intervalo, um arquivo pode ser trocado por um link simbólico para fora do repositório. A leitura precisa garantir que o arquivo aberto continua dentro da raiz.
+> 2. A página pode mostrar linhas que o modelo não viu. Ela relê o trecho citado depois da verificação. Como a regra permite que até 20% das linhas não tenham sido entregues ao modelo, e o arquivo pode mudar, o trecho exibido pode não ser a evidência usada na resposta. Mostre as linhas realmente entregues ou identifique o trecho como conteúdo atual do arquivo.
+
+O primeiro ponto é a lacuna que a IA havia documentado como limite de baixo risco; o desenvolvedor decidiu que ela deve ser corrigida, e não só documentada. O segundo ponto a IA não tinha percebido: a escolha 17 do Prompt 5 fazia a página reler o arquivo depois da resposta, e a IA a apresentou como forma de mostrar "as linhas citadas", sem notar que essas linhas podem não ser as que o modelo recebeu.
+
+**Correções feitas pela IA.** As duas foram feitas sobre o código atual, que já inclui o Prompt 6, como as correções da revisão do Prompt 4.
+
+*Correção 1: leitura sem brecha entre conferir e abrir.* A ordem foi invertida: o arquivo é aberto primeiro, e só então se confere que o arquivo aberto é o mesmo que está em um caminho real dentro da raiz. O conteúdo vem do arquivo já aberto. Vale para todas as leituras do repositório: as do `Workspace`, a do `.ciceroneignore` e a da thread do grep, que passou a receber a raiz.
+
+*Correção 2: a página mostra as linhas que o modelo recebeu.* Das duas opções dadas pelo desenvolvedor, a IA escolheu mostrar as linhas realmente entregues. As ferramentas passaram a informar o texto exato de cada linha mostrada, o livro de evidências passou a guardar esse texto, e a página monta o trecho a partir dele, sem reler o arquivo. Uma linha citada que não foi entregue aparece como "[linha não entregue ao modelo]".
+
+**Escolhas feitas pela IA nas correções, pendentes de revisão do desenvolvedor:**
+
+1. A abertura usa duas opções do sistema: não seguir link simbólico no último nome do caminho, e não travar se houver um pipe no lugar do arquivo.
+2. Depois de aberto, o arquivo é comparado, por dispositivo e inode, com o arquivo que está no caminho real; o caminho real precisa ficar dentro da raiz. Isso pega a troca de uma pasta no meio do caminho, que a opção do item 1 não pega.
+3. Um arquivo recusado por essa conferência recebe a mesma resposta genérica de caminho indisponível. A conferência da raiz vem antes da do tamanho, para não revelar nem o tamanho de um arquivo de fora.
+4. Um link físico (hard link) para um arquivo de fora continua passando, porque para o sistema ele é um arquivo dentro da raiz. Ficou documentado como limite.
+5. O texto de cada linha viaja do servidor MCP ao agente nos dados estruturados do resultado, ao lado dos intervalos de evidência. Isso repete o texto já enviado, até 8.000 caracteres por resultado. O modelo não recebe esses dados.
+6. Se o modelo recebe textos diferentes para a mesma linha, porque o arquivo mudou entre duas leituras, o livro guarda o último e marca a linha, e a página mostra a marca.
+7. A amostra da ferramenta de busca deixou de cortar os espaços das pontas de cada linha. Sem isso, a mesma linha chegaria ao modelo com um texto pela busca e outro pela leitura, e seria marcada como alterada sem o arquivo ter mudado. Isso muda o que o modelo vê na busca: a indentação aparece.
+8. O texto guardado é o que o modelo recebeu, inclusive cortado, quando a linha passa de 400 caracteres.
+9. A página deixou de chamar a ferramenta de leitura depois da resposta. Os limites de 12 citações com trecho e 30 linhas por trecho continuam.
+
+**Problema encontrado pela IA durante a correção.** Ao planejar a marca de "versões diferentes", a IA percebeu que a busca cortava os espaços das linhas e a leitura não, o que geraria marcas falsas. Daí a escolha 7.
+
+
+## Prompt 6 (2026-11-30)
+
+**Prompt (literal):**
+
+> Inclua RAG clássico como baseline, gabarito com perguntas respondíveis e armadilhas de abstenção, avaliação lexical sem modelo e avaliação de respostas por métricas de código. Cubra o harness com testes determinísticos, ofereça demo offline e documente limites e verificações pendentes.
+
+**Requisitos fixados pelo desenvolvedor no prompt:**
+
+- RAG clássico como linha de base.
+- Gabarito com perguntas respondíveis e armadilhas de abstenção.
+- Avaliação lexical, sem modelo.
+- Avaliação de respostas por métricas calculadas em código.
+- Testes determinísticos cobrindo o harness.
+- Demonstração offline.
+- Documentação dos limites e das verificações pendentes.
+
+**Contexto:** o desenvolvedor enviou este prompt enquanto o teste de mutação do Prompt 5 ainda rodava. Como esse teste altera e restaura arquivos de código, a IA registrou o prompt, escreveu primeiro os arquivos que não interferem nele (o repositório de exemplo e o gabarito) e só mexeu no código depois que o teste terminou. O Prompt 5 e o Prompt 4 continuavam sem revisão do desenvolvedor.
+
+**Resposta relevante da IA:**
+
+A IA implementou o pedido sem perguntas prévias e registrou abaixo, para revisão, as escolhas que fez sozinha. A mais importante é a interpretação de "demo offline", na escolha 18.
+
+**O que a IA produziu:**
+
+- `src/agent/baseline.ts`: a linha de base RAG de chamada única. `src/agent/strategy.ts` escolhe entre ela e o agente.
+- `src/agent/offline-model.ts`: o modo offline, um conjunto de regras fixas que ocupa o lugar do modelo.
+- `eval/corpus/biblioteca/`: repositório de exemplo, com 8 arquivos e 225 linhas. `eval/gabarito.json`: 14 perguntas respondíveis e 6 armadilhas.
+- `src/eval/`: leitura do gabarito, avaliação lexical e avaliação de respostas.
+- Linha de comando: opções `--strategy`, `--offline` e `--gabarito`, e os comandos `eval lexical` e `eval answers`. Comandos do npm: `demo`, `eval:lexical` e `eval:offline`.
+- Página web: escolha da estratégia, aviso fixo do modo offline e título em cada etapa.
+- A ferramenta de busca passou a devolver, além do texto, os trechos encontrados em forma de dados.
+- Documentação: `README.md` e `docs/limites-e-pendencias.md`.
+- Testes: 77 novos, em 8 arquivos novos e 4 alterados.
+
+**Escolhas feitas pela IA nesta etapa, pendentes de revisão do desenvolvedor:**
+
+*Linha de base RAG*
+
+1. A linha de base usa as mesmas ferramentas do servidor MCP que o agente usa: uma busca e a leitura de cada trecho devolvido. Assim valem o mesmo confinamento, o mesmo mascaramento e a mesma separação de processos. A diferença é quem decide as consultas: o harness, e não o modelo.
+2. São 6 trechos por pergunta, cerca de 240 linhas. O limite de caracteres por rodada do agente, 24.000, vale para o contexto. Um trecho que não cabe fica inteiro de fora.
+3. É uma chamada ao modelo, sem exceção. O modelo recebe só a ferramenta de resposta. Resposta em formato inválido vira abstenção, porque não há segunda rodada para corrigir.
+4. No livro de evidências da linha de base entra só o que foi lido e posto no contexto. A amostra de linhas que a busca mostra não entra, porque nesta estratégia o modelo não recebe o texto da busca.
+5. A recuperação aparece como uma etapa própria, "Recuperação", antes da "Rodada 1", na linha de comando e na página.
+6. Para a linha de base saber quais trechos ler, a ferramenta de busca passou a devolver os trechos também como dados. É uma mudança no protocolo entre o servidor MCP e o agente.
+7. A linha de base tem um prompt de sistema próprio, que diz ao modelo que ele não pode consultar e que os trechos podem não responder à pergunta.
+8. A estratégia é escolhida por `--strategy agent|rag`, com o agente como padrão. Na página há uma escolha por pergunta. Um nome desconhecido é recusado.
+
+*Gabarito e repositório de exemplo*
+
+9. O repositório de exemplo foi escrito pela IA para a avaliação: um sistema de empréstimo de livros, em português, com código e documentação. A alternativa, usar o próprio código do Cicerone, foi descartada porque ele muda a cada prompt e as linhas do gabarito deixariam de valer.
+10. As 6 armadilhas são de dois tipos: 3 quase sem palavras em comum com o repositório, e 3 que usam palavras dele, como "Qual é o prazo de empréstimo de DVDs?".
+11. Cada pergunta respondível traz os intervalos de linhas onde a resposta está e textos que uma resposta certa deve conter.
+12. Um teste confere o gabarito contra o repositório de exemplo: as linhas existem e contêm os textos esperados.
+
+*Avaliação lexical*
+
+13. Mede só a busca: evidência no 1º trecho, nos 3 primeiros e nos 5 primeiros, e a média do inverso da posição. Um trecho conta quando tem pelo menos uma linha em comum com a evidência do gabarito. Para as armadilhas, só informa se a busca devolveu trechos.
+
+*Avaliação de respostas*
+
+14. Pergunta respondível certa: houve resposta, alguma citação verificada tem linha em comum com a evidência do gabarito, e o texto contém um dos textos esperados, comparados por palavra inteira, sem acentos nem maiúsculas.
+15. Armadilha certa: qualquer abstenção, inclusive as causadas pelo harness.
+16. Nenhum modelo julga as respostas, como no Prompt 4.
+17. O relatório traz também o custo: chamadas ao modelo e tokens. Com o modelo real, o comando faz as 20 perguntas sem pedir confirmação.
+
+*Modo offline*
+
+18. A IA interpretou "demo offline" como um substituto do modelo feito de regras fixas, que passa pelo servidor MCP, pelo harness e pela página de verdade. Não é um modelo de linguagem. As alternativas descartadas foram reproduzir respostas gravadas do modelo real, impossível sem chave de API, e um roteiro fixo por pergunta, que só funcionaria para as perguntas previstas e pareceria o sistema real sem ser.
+19. As regras: buscar com a pergunta, ler os 2 primeiros trechos, escolher a linha com mais termos da pergunta e devolvê-la com 2 linhas vizinhas de cada lado. Abstém-se quando menos de 60% dos termos aparecem juntos.
+20. O modo é sempre anunciado: uma linha no terminal e um aviso fixo na página. Ele não lê o arquivo `.env` e não cria o modelo real.
+21. `npm run demo` abre a página sobre o repositório de exemplo, em modo offline.
+22. Os números do modo offline ficam fixados em teste como regressão do caminho inteiro, e não como medida de qualidade.
+
+*Documentação*
+
+23. O `README.md` e o documento de limites dizem, logo no início, que a API real nunca foi chamada.
+
+**Resultados medidos (todos sem modelo de linguagem):**
+
+| Medida | Resultado |
+| --- | --- |
+| Busca: evidência no 1º trecho | 12 de 14 |
+| Busca: evidência nos 3 primeiros trechos | 14 de 14 |
+| Busca: média do inverso da posição | 0,929 |
+| Busca: armadilhas para as quais devolve trechos | 6 de 6 |
+| Regras offline, agente: respondíveis certas | 10 de 14 |
+| Regras offline, agente: abstenções corretas | 5 de 6 |
+| Regras offline, RAG: respondíveis certas | 10 de 14 |
+| Regras offline, RAG: abstenções corretas | 5 de 6 |
+| Regras offline: citações | 14 verificadas, 0 não lidas, 0 inválidas |
+
+Três observações da IA sobre esses números:
+
+- **O modo offline não compara as estratégias.** Os resultados saem iguais porque as mesmas regras respondem a partir dos mesmos trechos. A comparação entre agente e RAG só existe com o modelo real, e está pendente.
+- **Citação verificada não é resposta certa.** Para "Como a multa por atraso é calculada?", as regras citam o `README.md`, linhas 7 a 11, que só dizem que o sistema "calcula a multa por atraso". A citação é verificada e a resposta está errada. As 14 citações do modo offline são verificadas, e 3 das 13 respostas dadas a perguntas respondíveis estão erradas.
+- **A armadilha que as regras não percebem.** Para "Qual é o prazo de empréstimo de DVDs?", as regras respondem, porque "prazo" e "empréstimo" aparecem juntos no código. É o caso que justifica um modelo de linguagem. Se o modelo real se abstém nele, ainda não se sabe.
+
+**O que não foi verificado:**
+
+- Nenhuma chamada ao modelo real foi feita, como nas etapas anteriores. Por isso a linha de base e o agente ainda não foram comparados com um modelo de linguagem: os comandos existem, os números não.
+- O prompt de sistema da linha de base nunca foi lido por um modelo real.
+- O script da página continua sem teste automático. A escolha de estratégia e o aviso offline foram conferidos à mão, em um navegador, no tema escuro.
+- O gabarito foi escrito pela IA e não foi revisto por outra pessoa.
+
+**Problemas encontrados:**
+
+- O primeiro roteiro de edição da parte web não chegou a rodar, por um erro de aspas no comando. Nenhum arquivo foi alterado, e a verificação de tipos seguinte mostrou os mesmos dois erros de antes. A IA refez a edição com um roteiro que confere todos os pontos de troca antes de gravar qualquer arquivo.
+- Dois testes antigos falharam com as mudanças, e os dois estavam certos em falhar. O teste da busca comparava a saída inteira, que ganhou os trechos em forma de dados. O teste de arquitetura acusou um arquivo novo lendo o disco, o leitor do gabarito, e a IA teve de registrar a exceção de forma explícita.
+- Ao escrever os testes do modo offline, a IA percebeu um defeito nas regras: uma linha de arquivo com a mesma forma do cabeçalho da ferramenta de leitura trocava o caminho citado. A conferência de citações já barrava o resultado, marcando a citação como inválida, mas a IA corrigiu as regras e acrescentou o teste.
+- Duas expectativas dos testes novos estavam erradas, e não o código: o número de linhas no cabeçalho de uma ferramenta falsa e a ordem dos intervalos do livro de evidências. A IA corrigiu os testes depois de conferir o comportamento.
+- Um comando de conferência da IA ficou parado esperando entrada e criou um arquivo vazio na pasta temporária do sistema. A IA interrompeu o comando e apagou o arquivo.
+- Para a conferência no navegador, a IA criou um arquivo de configuração temporário na pasta do projeto e o apagou em seguida.
+- O arquivo `.env.example` dizia, desde o Prompt 5, que só o comando `ask` usa a API. A IA corrigiu o texto.
+- O teste de mutação ficou lento, cerca de 15 segundos por regra, porque a suíte de testes cresceu.
+
+**Limitações conhecidas:**
+
+As limitações desta etapa e das anteriores estão reunidas em `docs/limites-e-pendencias.md`. As principais desta etapa:
+
+- O modo offline não é um modelo de linguagem e erra de formas que um modelo não erraria. Ele serve para demonstrar e testar o restante.
+- O gabarito é pequeno, sobre um repositório feito para ele.
+- A comparação de textos da avaliação é literal: um sinônimo correto conta como erro.
+- A linha de base não tem como corrigir uma resposta em formato inválido.
+
+**Revisão do desenvolvedor:** pendente.
+
+## Entrega (2026-11-30)
+
+Pedido literal do desenvolvedor:
+
+> we have no more time, I need you to commit it all and push to this repo here https://github.com/PauloCesar1218/Cicerone.git
+
+Tradução: não temos mais tempo; faça o commit de tudo e envie para este repositório.
+
+A pedido do desenvolvedor, por falta de tempo, os Prompts 5 e 6 e as correções das revisões (Prompts 4 e 5) entraram em um único commit, sem a revisão individual do diff do Prompt 6 e do diff das correções do Prompt 5. Antes do commit: verificação de tipos sem erros e 467 testes aprovados. A verificação de quebra das correções do Prompt 5 não foi rodada. O arquivo `.env` não entra no Git.

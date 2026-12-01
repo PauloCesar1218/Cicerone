@@ -1,15 +1,21 @@
 {
   "name": "cicerone",
   "version": "0.1.0",
-  "description": "Ferramenta local, somente leitura, para entender repositórios com respostas citadas.",
+  "description": "Cicerone: ferramenta local, somente leitura, para entender repositórios com respostas citadas.",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=22.18.0"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
-    "test": "node --test \"test/**/*.test.ts\""
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.web.json --noEmit",
+    "test": "node --test \"test/**/*.test.ts\"",
+    "build:web": "tsc -p tsconfig.web.json",
+    "cicerone": "node src/cli.ts",
+    "web": "npm run --silent build:web && node src/cli.ts web",
+    "demo": "npm run --silent build:web && node src/cli.ts web eval/corpus/biblioteca --offline",
+    "eval:lexical": "node src/cli.ts eval lexical",
+    "eval:offline": "node src/cli.ts eval answers --offline"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

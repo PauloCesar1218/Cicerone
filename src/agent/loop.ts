@@ -2,6 +2,7 @@ import { abstention, ANSWER_TOOL_NAME, AnswerInputSchema, answerTool, verifyAnsw
 import type { AgentOutcome } from "./answer.ts";
 import type { EvidenceRange } from "../protocol/evidence.ts";
 import { EvidenceLedger } from "./ledger.ts";
+import type { DeliveredLine } from "./ledger.ts";
 import { resolveAgentLimits } from "./limits.ts";
 import type { AgentLimits } from "./limits.ts";
 import type {
@@ -40,6 +41,7 @@ export interface CallRecord {
 }
 
 export interface StepRecord {
+  /** Número da rodada do modelo, a partir de 1. Zero é a recuperação fixa da linha de base. */
   readonly step: number;
   readonly calls: readonly CallRecord[];
   readonly inputTokens: number;
@@ -51,8 +53,12 @@ export interface AgentRun {
   readonly steps: readonly StepRecord[];
   readonly limits: AgentLimits;
   readonly usage: { readonly inputTokens: number; readonly outputTokens: number };
+  /** Como a pergunta foi respondida: pelo agente, ou pela linha de base de chamada única. */
+  readonly strategy: "agent" | "rag";
   /** Livro de evidências: os intervalos de linhas realmente entregues ao modelo. */
   readonly delivered: readonly EvidenceRange[];
+  /** As mesmas linhas, com o texto que o modelo recebeu. É o que a página exibe como evidência. */
+  readonly deliveredText: readonly DeliveredLine[];
 }
 
 export interface AgentOptions {
@@ -60,6 +66,8 @@ export interface AgentOptions {
   readonly model: ModelClient;
   readonly tools: ToolHost;
   readonly limits?: Partial<AgentLimits> | undefined;
+  /** Chamada ao fim de cada rodada, para quem quer mostrar as etapas enquanto acontecem. */
+  readonly onStep?: ((step: StepRecord) => void) | undefined;
 }
 
 type UserContent = UserContentBlock[];
@@ -83,7 +91,9 @@ export async function runAgent(options: AgentOptions): Promise<AgentRun> {
     steps,
     limits,
     usage,
+    strategy: "agent",
     delivered: ledger.ranges(),
+    deliveredText: ledger.texts(),
   });
 
   // A conversa só cresce: nada do que já foi enviado ao modelo é alterado ou removido.
@@ -100,12 +110,14 @@ export async function runAgent(options: AgentOptions): Promise<AgentRun> {
     usage.inputTokens += turn.usage.input_tokens;
     usage.outputTokens += turn.usage.output_tokens;
     const record = (calls: readonly CallRecord[]): void => {
-      steps.push({
+      const finished: StepRecord = {
         step,
         calls,
         inputTokens: turn.usage.input_tokens,
         outputTokens: turn.usage.output_tokens,
-      });
+      };
+      steps.push(finished);
+      options.onStep?.(finished);
     };
     /** Acrescenta o aviso de última rodada quando a próxima rodada for a última. */
     const forNextStep = (content: UserContent): UserContent =>
@@ -208,6 +220,7 @@ export async function runAgent(options: AgentOptions): Promise<AgentRun> {
 
       remainingChars -= outcome.text.length;
       for (const range of outcome.evidence) ledger.add(range);
+      for (const shown of outcome.lines ?? []) ledger.addText(shown);
       results.push({
         type: "tool_result",
         tool_use_id: call.id,

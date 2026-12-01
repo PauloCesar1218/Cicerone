@@ -14,16 +14,15 @@ import {
 } from "../src/index/cache.ts";
 import type { IndexCache } from "../src/index/cache.ts";
 import { DEFAULT_INDEX_SETTINGS } from "../src/index/settings.ts";
-import { openRepoRoot } from "../src/repo/confinement.ts";
-import type { RepoRoot } from "../src/repo/confinement.ts";
+import { Workspace } from "../src/workspace/workspace.ts";
 import { makeTempDir } from "./helpers.ts";
 
 /** Cria `base/repo` (com um arquivo) e devolve a base e a raiz aberta. */
-async function setup(t: TestContext): Promise<{ base: string; root: RepoRoot }> {
+async function setup(t: TestContext): Promise<{ base: string; root: Workspace }> {
   const base = await makeTempDir(t);
   await mkdir(path.join(base, "repo"));
   await writeFile(path.join(base, "repo", "a.ts"), "a\n");
-  return { base, root: await openRepoRoot(path.join(base, "repo")) };
+  return { base, root: await Workspace.open(path.join(base, "repo")) };
 }
 
 function sampleCache(): IndexCache {
@@ -50,7 +49,7 @@ describe("resolveCacheDirectory", () => {
   test("repositórios diferentes recebem pastas diferentes", async (t) => {
     const { base, root } = await setup(t);
     await mkdir(path.join(base, "outro"));
-    const other = await openRepoRoot(path.join(base, "outro"));
+    const other = await Workspace.open(path.join(base, "outro"));
     const cacheBase = path.join(base, "cache");
 
     assert.notEqual(
@@ -68,20 +67,20 @@ describe("resolveCacheDirectory", () => {
   test("recusa pasta dentro do repositório analisado, sem criar nada", async (t) => {
     const { root } = await setup(t);
     await assert.rejects(
-      resolveCacheDirectory(root, path.join(root.absolutePath, "sub", "cache")),
+      resolveCacheDirectory(root, path.join(root.root, "sub", "cache")),
       CacheLocationError,
     );
-    assert.deepEqual(await readdir(root.absolutePath), ["a.ts"]);
+    assert.deepEqual(await readdir(root.root), ["a.ts"]);
   });
 
   test("recusa a própria raiz do repositório", async (t) => {
     const { root } = await setup(t);
-    await assert.rejects(resolveCacheDirectory(root, root.absolutePath), CacheLocationError);
+    await assert.rejects(resolveCacheDirectory(root, root.root), CacheLocationError);
   });
 
   test("recusa pasta que chega ao repositório por link simbólico", async (t) => {
     const { base, root } = await setup(t);
-    await symlink(root.absolutePath, path.join(base, "atalho"));
+    await symlink(root.root, path.join(base, "atalho"));
     await assert.rejects(
       resolveCacheDirectory(root, path.join(base, "atalho", "cache")),
       CacheLocationError,
@@ -132,7 +131,7 @@ describe("saveCache e loadCache", () => {
   test("recusa cache gravado para outro repositório", async (t) => {
     const { base, root } = await setup(t);
     await mkdir(path.join(base, "outro"));
-    const other = await openRepoRoot(path.join(base, "outro"));
+    const other = await Workspace.open(path.join(base, "outro"));
     const directory = path.join(base, "cache");
 
     await saveCache(directory, other, sampleCache());

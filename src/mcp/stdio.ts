@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
 import { ensureIndex } from "../index/indexer.ts";
-import { openRepoRoot } from "../repo/confinement.ts";
+import { Workspace } from "../workspace/workspace.ts";
 import { createToolContext } from "../tools/context.ts";
 import { createRepoMcpServer } from "./server.ts";
 
@@ -25,17 +25,17 @@ try {
     throw new Error("Uso: node src/mcp/stdio.ts <repositório> [--cache-dir <pasta>]");
   }
 
-  const root = await openRepoRoot(repository);
-  const context = createToolContext(root, { cacheDir: values["cache-dir"] });
+  const workspace = await Workspace.open(repository);
+  const context = createToolContext(workspace, { cacheDir: values["cache-dir"] });
 
   // O índice gravado é reaproveitado se os arquivos não mudaram; senão, é refeito.
-  const { reused, report } = await ensureIndex(root, {
+  const { reused, report } = await ensureIndex(workspace, {
     cacheDir: context.cacheDir,
     settings: context.settings,
   });
   console.error(
     `[cicerone] índice ${reused ? "reaproveitado" : "recriado"}: ` +
-      `${report.indexedFiles} arquivo(s) em ${root.absolutePath}` +
+      `${report.indexedFiles} arquivo(s) em ${workspace.root}` +
       (report.notExamined > 0 ? `; ${report.notExamined} não examinado(s) por limite` : ""),
   );
 

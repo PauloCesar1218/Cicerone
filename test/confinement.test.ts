@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 
-import { confinePath, openRepoRoot } from "../src/repo/confinement.ts";
-import type { ConfinementFailure, RepoRoot } from "../src/repo/confinement.ts";
+import { confinePath, openRepoRoot } from "../src/workspace/confinement.ts";
+import type { ConfinementFailure, RepoRoot } from "../src/workspace/confinement.ts";
 
 // Estrutura criada em um diretório temporário:
 //

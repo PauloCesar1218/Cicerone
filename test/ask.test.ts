@@ -65,6 +65,8 @@ async function runAsk(
     },
     serverStderr: "ignore",
     toolRoot,
+    loadClientScript: async () => "",
+    serveUntilStopped: async () => {},
   };
   const out: string[] = [];
   const err: string[] = [];
@@ -121,27 +123,34 @@ describe("comando ask", () => {
     assert.equal(result.err, "");
     assert.equal(result.code, 0);
     // O README existe, mas nunca foi lido; o arquivo de pagamento tem 60 linhas.
-    assert.deepEqual(result.out.split("\n").slice(0, 16), [
+    const lines = result.out.split("\n");
+    // As etapas vêm antes da resposta, na ordem em que aconteceram.
+    assert.deepEqual(lines.slice(0, 5), [
       "Pergunta: Onde os juros são calculados?",
+      "",
+      "Etapas:",
+      `  Rodada 1: search {"query":"calcularJurosCompostos"} [executada]`,
+      `  Rodada 2: read {"path":"src/pagamento.ts","start_line":44,"end_line":46} [executada]`,
+    ]);
+    assert.match(lines[5] ?? "", /^ {2}Rodada 3: responder \{"abstain":false,.*… \[resposta final\]$/);
+    assert.deepEqual(lines.slice(6), [
       "",
       "Resposta:",
       "1. Os juros compostos são calculados em calcularJurosCompostos.",
       "   verificada: src/pagamento.ts:45-45 (1 de 1 linha(s) entregue(s) ao modelo)",
       "   não lida: README.md:1-1 (0 de 1 linha(s) entregue(s) ao modelo)",
-      "   inválida: nao-existe.ts:1-3 (arquivo inexistente ou indisponível)",
+      "   inválida: nao-existe.ts:1-3 (caminho não verificável pelas ferramentas)",
       "   inválida: src/pagamento.ts:58-70 (o arquivo tem 60 linha(s))",
       "",
       "Afirmações descartadas por não terem citação verificada: 1",
       "- O projeto é só um exemplo.",
       "   não lida: README.md:1-1 (0 de 1 linha(s) entregue(s) ao modelo)",
       "",
-      "Citações: 1 verificada, 2 não lidas, 2 inválidas. Verificada: arquivo e linhas existem no disco e pelo menos 80% das linhas citadas foram entregues ao modelo.",
+      "Citações: 1 verificada, 2 não lidas, 2 inválidas. Verificada: arquivo e linhas existem no disco e pelo menos 80% das linhas citadas foram entregues ao modelo. É um filtro: não prova que as linhas sustentam a afirmação.",
       "",
       "Livro de evidências: 3 linha(s) entregue(s) ao modelo, em 1 arquivo(s).",
+      "Rodadas: 3 de 8 | Tokens: 300 de entrada, 60 de saída",
     ]);
-    assert.match(result.out, /Rodada 1: search \{"query":"calcularJurosCompostos"\} \[executada\]/);
-    assert.match(result.out, /Rodada 3: responder .* \[resposta final\]/);
-    assert.match(result.out, /Rodadas: 3 de 8 \| Tokens: 300 de entrada, 60 de saída$/);
     assert.deepEqual(await snapshot(repo), before);
   });
 

@@ -1,4 +1,3 @@
-import { listRepoFiles } from "../repo/files.ts";
 import { filesUnder, normalizeDirectory } from "./context.ts";
 import type { ToolContext } from "./context.ts";
 import { OutputBuilder, unavailablePath } from "./output.ts";
@@ -16,7 +15,7 @@ export async function listTool(context: ToolContext, input: ListInput): Promise<
   const directory = normalizeDirectory(input.directory);
   if (directory === undefined) return unavailablePath(input.directory ?? ".");
 
-  const listing = await listRepoFiles(context.root);
+  const listing = await context.workspace.list();
   const prefix = directory === "" ? "" : `${directory}/`;
   const inside = filesUnder(listing.files, directory).filter((file) => file.startsWith(prefix));
   if (inside.length === 0) return unavailablePath(input.directory ?? ".");

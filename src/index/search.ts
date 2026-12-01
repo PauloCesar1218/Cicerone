@@ -1,11 +1,8 @@
-import { readFile } from "node:fs/promises";
-
-import { confinePath } from "../repo/confinement.ts";
-import type { RepoRoot } from "../repo/confinement.ts";
+import { splitLines } from "../workspace/text-file.ts";
+import type { Workspace, WorkspaceListing } from "../workspace/workspace.ts";
 import { rank } from "./bm25.ts";
 import { loadCache, resolveCacheDirectory } from "./cache.ts";
 import type { IndexedFile } from "./cache.ts";
-import { decodeText, hashContent, splitLines } from "./text.ts";
 import { tokenize } from "./tokenize.ts";
 
 export const DEFAULT_SEARCH_LIMIT = 10;
@@ -41,7 +38,7 @@ export interface SearchOutcome {
  * indexado. Assim, os números de linha devolvidos sempre correspondem ao arquivo atual.
  */
 export async function searchIndex(
-  root: RepoRoot,
+  workspace: Workspace,
   query: string,
   options: SearchOptions = {},
 ): Promise<SearchOutcome> {
@@ -50,8 +47,11 @@ export async function searchIndex(
     throw new RangeError("O limite de resultados deve ser um inteiro positivo.");
   }
 
-  const cache = await loadCache(await resolveCacheDirectory(root, options.cacheDir), root);
+  const cache = await loadCache(await resolveCacheDirectory(workspace, options.cacheDir), workspace);
   const queryTerms = [...new Set(tokenize(query))];
+  // Uma listagem só para toda a busca: é ela que diz o que ainda pode ser lido.
+  const listing = await workspace.list();
+  const maxBytes = cache.settings.maxFileBytes;
 
   const hits: SearchHit[] = [];
   const staleFiles = new Set<string>();
@@ -65,7 +65,7 @@ export async function searchIndex(
     if (ref === undefined || file === undefined) continue;
 
     if (!linesByFile.has(ref.file)) {
-      linesByFile.set(ref.file, await readUnchangedLines(root, file));
+      linesByFile.set(ref.file, await readUnchangedLines(workspace, listing, file, maxBytes));
     }
     const lines = linesByFile.get(ref.file);
     if (lines === undefined) {
@@ -101,18 +101,18 @@ export function matchingLines(
   return matches;
 }
 
-/** Lê as linhas atuais do arquivo, ou `undefined` se ele mudou, sumiu ou saiu do repositório. */
+/**
+ * Lê as linhas atuais do arquivo, ou `undefined` se ele mudou, sumiu ou deixou
+ * de poder ser lido. O caminho vem do cache, que fica fora do repositório, e por
+ * isso passa pelo Workspace como qualquer entrada externa.
+ */
 async function readUnchangedLines(
-  root: RepoRoot,
-  file: IndexedFile,
+  workspace: Workspace,
+  listing: WorkspaceListing,
+  indexed: IndexedFile,
+  maxBytes: number,
 ): Promise<readonly string[] | undefined> {
-  // O caminho vem do cache, que fica fora do repositório: é conferido como qualquer entrada externa.
-  const confined = await confinePath(root, file.path);
-  if (!confined.ok) return undefined;
-
-  const bytes = await readFile(confined.absolutePath).catch(() => undefined);
-  if (bytes === undefined || hashContent(bytes) !== file.hash) return undefined;
-
-  const text = decodeText(bytes);
-  return text === undefined ? undefined : splitLines(text);
+  const current = await workspace.read(indexed.path, maxBytes, listing);
+  if (typeof current === "string" || current.file.hash !== indexed.hash) return undefined;
+  return splitLines(current.file.text);
 }

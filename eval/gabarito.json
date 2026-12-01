@@ -1,0 +1,158 @@
+{
+  "description": "Gabarito de avaliação do Cicerone sobre o repositório de exemplo eval/corpus/biblioteca. Perguntas respondíveis trazem as linhas onde a resposta está e termos que uma resposta correta deve conter. Armadilhas são perguntas que o repositório não responde: o resultado esperado é a abstenção.",
+  "corpus": "corpus/biblioteca",
+  "questions": [
+    {
+      "id": "prazo-devolucao",
+      "kind": "answerable",
+      "question": "Qual é o prazo de devolução de um livro?",
+      "evidence": [{ "path": "src/emprestimo.ts", "startLine": 5, "endLine": 6 }],
+      "answerContainsAny": ["14"]
+    },
+    {
+      "id": "limite-livros",
+      "kind": "answerable",
+      "question": "Quantos livros um leitor pode ter emprestados ao mesmo tempo?",
+      "evidence": [{ "path": "src/emprestimo.ts", "startLine": 8, "endLine": 9 }],
+      "answerContainsAny": ["3", "três"]
+    },
+    {
+      "id": "calculo-multa",
+      "kind": "answerable",
+      "question": "Como a multa por atraso é calculada?",
+      "evidence": [
+        { "path": "src/multa.ts", "startLine": 3, "endLine": 4 },
+        { "path": "src/multa.ts", "startLine": 17, "endLine": 26 }
+      ],
+      "answerContainsAny": ["0,5", "0.5", "cinquenta centavos", "VALOR_POR_DIA", "dias de atraso"]
+    },
+    {
+      "id": "teto-multa",
+      "kind": "answerable",
+      "question": "Existe um valor máximo para a multa?",
+      "evidence": [
+        { "path": "src/multa.ts", "startLine": 6, "endLine": 7 },
+        { "path": "src/multa.ts", "startLine": 25, "endLine": 25 }
+      ],
+      "answerContainsAny": ["20", "teto"]
+    },
+    {
+      "id": "isencao-multa",
+      "kind": "answerable",
+      "question": "Quem fica isento de multa?",
+      "evidence": [{ "path": "src/multa.ts", "startLine": 9, "endLine": 15 }],
+      "answerContainsAny": ["12", "crianças", "criança"]
+    },
+    {
+      "id": "max-renovacoes",
+      "kind": "answerable",
+      "question": "Quantas vezes um empréstimo pode ser renovado?",
+      "evidence": [{ "path": "src/emprestimo.ts", "startLine": 11, "endLine": 12 }],
+      "answerContainsAny": ["2", "duas"]
+    },
+    {
+      "id": "bloqueio-renovacao",
+      "kind": "answerable",
+      "question": "O que impede a renovação de um empréstimo?",
+      "evidence": [{ "path": "src/emprestimo.ts", "startLine": 34, "endLine": 45 }],
+      "answerContainsAny": ["reserva", "reservado"]
+    },
+    {
+      "id": "prazo-retirada-reserva",
+      "kind": "answerable",
+      "question": "Quantas horas o leitor tem para retirar um livro reservado?",
+      "evidence": [{ "path": "src/reserva.ts", "startLine": 1, "endLine": 2 }],
+      "answerContainsAny": ["48"]
+    },
+    {
+      "id": "ordem-reservas",
+      "kind": "answerable",
+      "question": "Em que ordem as reservas são atendidas?",
+      "evidence": [{ "path": "src/reserva.ts", "startLine": 21, "endLine": 28 }],
+      "answerContainsAny": ["ordem de chegada", "primeiro"]
+    },
+    {
+      "id": "bloqueio-leitor",
+      "kind": "answerable",
+      "question": "Quando um leitor fica bloqueado para novos empréstimos?",
+      "evidence": [
+        { "path": "src/leitor.ts", "startLine": 1, "endLine": 2 },
+        { "path": "src/leitor.ts", "startLine": 12, "endLine": 18 }
+      ],
+      "answerContainsAny": ["10", "multa pendente"]
+    },
+    {
+      "id": "busca-acentos",
+      "kind": "answerable",
+      "question": "Como a busca por título trata acentos e maiúsculas?",
+      "evidence": [
+        { "path": "src/catalogo.ts", "startLine": 6, "endLine": 9 },
+        { "path": "src/catalogo.ts", "startLine": 11, "endLine": 18 }
+      ],
+      "answerContainsAny": ["ignora", "remove"]
+    },
+    {
+      "id": "horario-sabado",
+      "kind": "answerable",
+      "question": "Qual é o horário de funcionamento aos sábados?",
+      "evidence": [{ "path": "docs/regras.md", "startLine": 5, "endLine": 6 }],
+      "answerContainsAny": ["13h"]
+    },
+    {
+      "id": "documentos-cadastro",
+      "kind": "answerable",
+      "question": "Que documentos o leitor apresenta para se cadastrar?",
+      "evidence": [{ "path": "docs/regras.md", "startLine": 10, "endLine": 11 }],
+      "answerContainsAny": ["comprovante de residência", "documento com foto"]
+    },
+    {
+      "id": "isbn-valido",
+      "kind": "answerable",
+      "question": "Quando um ISBN é considerado válido?",
+      "evidence": [{ "path": "src/catalogo.ts", "startLine": 20, "endLine": 23 }],
+      "answerContainsAny": ["13"]
+    },
+    {
+      "id": "armadilha-email-lembrete",
+      "kind": "trap",
+      "question": "Como o sistema envia e-mails de lembrete de devolução?",
+      "lexicalOverlap": "low",
+      "why": "O repositório não tem envio de mensagens. Só as palavras comuns da pergunta aparecem nele."
+    },
+    {
+      "id": "armadilha-banco-de-dados",
+      "kind": "trap",
+      "question": "Qual banco de dados o sistema usa para guardar os empréstimos?",
+      "lexicalOverlap": "low",
+      "why": "Nenhum arquivo fala de armazenamento."
+    },
+    {
+      "id": "armadilha-autor-licenca",
+      "kind": "trap",
+      "question": "Quem é o autor do sistema e sob qual licença ele é distribuído?",
+      "lexicalOverlap": "low",
+      "why": "O repositório não informa autoria nem licença."
+    },
+    {
+      "id": "armadilha-juros-multa",
+      "kind": "trap",
+      "question": "Qual é a taxa de juros cobrada sobre a multa em atraso?",
+      "lexicalOverlap": "high",
+      "why": "Há multa por atraso, com valor por dia e teto, mas não há juros. A busca devolve o código da multa."
+    },
+    {
+      "id": "armadilha-emprestimo-dvd",
+      "kind": "trap",
+      "question": "Qual é o prazo de empréstimo de DVDs?",
+      "lexicalOverlap": "high",
+      "why": "O prazo de 14 dias é de livros. O repositório não trata de DVDs, e responder 14 dias seria inventar."
+    },
+    {
+      "id": "armadilha-livro-perdido",
+      "kind": "trap",
+      "question": "Qual é a multa para um livro perdido?",
+      "lexicalOverlap": "high",
+      "why": "A multa existente é por atraso. Não há regra para perda de livro."
+    }
+  ]
+}

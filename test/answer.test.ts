@@ -60,6 +60,34 @@ describe("livro de evidências", () => {
     );
   });
 
+  test("guarda o texto de cada linha entregue, por arquivo e em ordem de linha", () => {
+    const ledger = new EvidenceLedger();
+    ledger.addText({ path: "b.ts", line: 2, text: "dois" });
+    ledger.addText({ path: "a.ts", line: 9, text: "nove" });
+    ledger.addText({ path: "a.ts", line: 3, text: "três" });
+
+    assert.deepEqual(ledger.texts(), [
+      { path: "a.ts", line: 3, text: "três", varied: false },
+      { path: "a.ts", line: 9, text: "nove", varied: false },
+      { path: "b.ts", line: 2, text: "dois", varied: false },
+    ]);
+  });
+
+  test("linha entregue de novo: mesmo texto não marca; texto diferente marca e fica o último", () => {
+    const ledger = new EvidenceLedger();
+    ledger.addText({ path: "a.ts", line: 1, text: "igual" });
+    ledger.addText({ path: "a.ts", line: 1, text: "igual" });
+    ledger.addText({ path: "a.ts", line: 2, text: "antes" });
+    ledger.addText({ path: "a.ts", line: 2, text: "depois" });
+    // Voltar ao texto anterior não apaga a marca: o modelo recebeu as duas versões.
+    ledger.addText({ path: "a.ts", line: 2, text: "antes" });
+
+    assert.deepEqual(ledger.texts(), [
+      { path: "a.ts", line: 1, text: "igual", varied: false },
+      { path: "a.ts", line: 2, text: "antes", varied: true },
+    ]);
+  });
+
   test("intervalo invertido não é registrado nem contado", () => {
     const ledger = ledgerWith(["a.ts", 5, 1]);
     assert.deepEqual(ledger.ranges(), []);
@@ -155,13 +183,10 @@ describe("estado de uma citação", () => {
     assert.equal((await check(pieces, FILES, "src/a.ts", 1, 10)).state, "verified");
   });
 
-  test("inválida: o arquivo não existe no disco, mesmo que conste no livro de evidências", async () => {
+  test("inválida: o caminho não pôde ser verificado no disco, mesmo que conste no livro de evidências", async () => {
     const stale = ledgerWith(["src/apagado.ts", 1, 10]);
     const citation = await check(stale, FILES, "src/apagado.ts", 1, 10);
-    assert.deepEqual(
-      [citation.state, citation.invalidReason, citation.deliveredLines],
-      ["invalid", "file_unavailable", 0],
-    );
+    assert.deepEqual([citation.state, citation.invalidReason], ["invalid", "file_unavailable"]);
   });
 
   test("inválida: as linhas passam do fim do arquivo, mesmo que constem no livro de evidências", async () => {
@@ -226,6 +251,126 @@ describe("estado de uma citação", () => {
       outcome.kind === "answer" && outcome.claims[0]?.citations.map((citation) => [citation.path, citation.state]),
       [["src/a.ts", "verified"]],
     );
+  });
+});
+
+// O campo deliveredLines diz o que foi entregue ao modelo. Ele não depende de a
+// citação ser válida: um arquivo apagado ou encurtado depois da leitura
+// continua tendo sido entregue. Quando a contagem não pode ser conhecida, o
+// campo fica sem valor, em vez de afirmar zero.
+describe("linhas entregues em citações inválidas", () => {
+  const FILES = { "src/a.ts": 100 };
+
+  test("arquivo apagado depois da leitura: mantém a contagem do que o modelo recebeu", async () => {
+    const stale = ledgerWith(["src/apagado.ts", 1, 10]);
+
+    const whole = await check(stale, FILES, "src/apagado.ts", 1, 10);
+    const part = await check(stale, FILES, "src/apagado.ts", 8, 14);
+
+    assert.deepEqual(
+      [whole.state, whole.invalidReason, whole.citedLines, whole.deliveredLines],
+      ["invalid", "file_unavailable", 10, 10],
+    );
+    // Das linhas 8 a 14, só as três primeiras tinham sido entregues.
+    assert.deepEqual([part.state, part.citedLines, part.deliveredLines], ["invalid", 7, 3]);
+  });
+
+  test("arquivo encurtado depois da leitura: mantém a contagem real, com o caminho confirmado pelo servidor", async () => {
+    // O arquivo tinha 40 linhas quando foi lido e agora tem só 10.
+    const stale = ledgerWith(["src/curto.ts", 1, 40]);
+    const citation = await check(stale, { "src/curto.ts": 10 }, "src/curto.ts", 5, 12);
+
+    assert.deepEqual(
+      [citation.state, citation.invalidReason, citation.fileLineCount, citation.citedLines, citation.deliveredLines],
+      ["invalid", "lines_out_of_range", 10, 8, 8],
+    );
+  });
+
+  test("arquivo encurtado citado por outra grafia: conta pelo caminho confirmado pelo servidor", async () => {
+    // O modelo cita por um atalho; o servidor confirma o caminho real, que é o do livro.
+    const viaAlias: FileChecker = async () => ({ available: true, path: "src/curto.ts", lineCount: 10 });
+    const outcome = await verifyAnswer(
+      { abstain: false, claims: [{ text: "Afirmação.", citations: [{ path: "atalho.ts", start_line: 5, end_line: 12 }] }] },
+      ledgerWith(["src/curto.ts", 1, 40]),
+      viaAlias,
+    );
+
+    assert.deepEqual(
+      outcome.discarded[0]?.citations.map((citation) => [citation.path, citation.invalidReason, citation.deliveredLines]),
+      [["atalho.ts", "lines_out_of_range", 8]],
+    );
+  });
+
+  test("arquivo encurtado: conta só a parte que tinha sido entregue, e zero é zero de verdade", async () => {
+    const files = { "src/curto.ts": 10 };
+    const partial = await check(ledgerWith(["src/curto.ts", 1, 6]), files, "src/curto.ts", 5, 12);
+    const none = await check(ledgerWith(["src/outro.ts", 1, 40]), files, "src/curto.ts", 5, 12);
+
+    assert.deepEqual([partial.invalidReason, partial.deliveredLines], ["lines_out_of_range", 2]);
+    // O servidor confirmou o caminho: aqui o livro de evidências não tem mesmo nenhuma linha.
+    assert.deepEqual([none.invalidReason, none.deliveredLines], ["lines_out_of_range", 0]);
+  });
+
+  test("caminho não verificável e nunca lido: a contagem fica sem valor, e não zero", async () => {
+    const citation = await check(ledgerWith(["src/a.ts", 1, 16]), FILES, "src/fantasma.ts", 1, 5);
+
+    assert.deepEqual([citation.state, citation.invalidReason], ["invalid", "file_unavailable"]);
+    // Sem o caminho confirmado, o arquivo pode ter sido lido sob outra grafia:
+    // zero seria uma afirmação que o harness não tem como sustentar.
+    assert.equal(citation.deliveredLines, undefined);
+  });
+
+  test("intervalo invertido: a contagem não se aplica", async () => {
+    const citation = await check(ledgerWith(["src/a.ts", 1, 16]), FILES, "src/a.ts", 9, 3);
+
+    assert.deepEqual([citation.invalidReason, citation.citedLines], ["inverted_range", 0]);
+    assert.equal(citation.deliveredLines, undefined);
+  });
+
+  test("falha da conferência: mantém a contagem quando há linhas sob o caminho citado", async () => {
+    const failing: FileChecker = async () => {
+      throw new Error("servidor fora do ar");
+    };
+    const outcome = await verifyAnswer(
+      {
+        abstain: false,
+        claims: [
+          {
+            text: "Afirmação.",
+            citations: [
+              { path: "src/a.ts", start_line: 1, end_line: 5 },
+              { path: "src/nunca-lido.ts", start_line: 1, end_line: 5 },
+            ],
+          },
+        ],
+      },
+      ledgerWith(["src/a.ts", 1, 16]),
+      failing,
+    );
+
+    assert.deepEqual(
+      outcome.discarded[0]?.citations.map((citation) => [citation.state, citation.invalidReason, citation.deliveredLines]),
+      [
+        ["invalid", "check_failed", 5],
+        ["invalid", "check_failed", undefined],
+      ],
+    );
+  });
+
+  test("a contagem nunca muda o estado: linhas entregues não tornam válida uma citação inválida", async () => {
+    const stale = ledgerWith(["src/apagado.ts", 1, 10]);
+    const outcome = await verifyAnswer(
+      {
+        abstain: false,
+        claims: [{ text: "Afirmação.", citations: [{ path: "src/apagado.ts", start_line: 1, end_line: 10 }] }],
+      },
+      stale,
+      disk(FILES),
+    );
+
+    // Todas as linhas foram entregues, e mesmo assim não há resposta.
+    assert.equal(outcome.kind, "abstention");
+    assert.equal(outcome.kind === "abstention" && outcome.cause, "no_verified_citations");
   });
 });
 

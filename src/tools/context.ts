@@ -2,16 +2,15 @@ import path from "node:path";
 
 import { resolveIndexSettings } from "../index/settings.ts";
 import type { IndexSettings } from "../index/settings.ts";
-import { confinePath } from "../repo/confinement.ts";
-import type { RepoRoot } from "../repo/confinement.ts";
-import { listRepoFiles } from "../repo/files.ts";
+import type { Workspace } from "../workspace/workspace.ts";
 
 /** Tempo máximo de uma busca com expressão regular antes de ser interrompida. */
 export const DEFAULT_GREP_TIMEOUT_MS = 2000;
 
 /** Tudo de que as ferramentas precisam. Nada aqui vem do modelo. */
 export interface ToolContext {
-  readonly root: RepoRoot;
+  /** Único caminho das ferramentas até os arquivos do repositório. */
+  readonly workspace: Workspace;
   readonly settings: IndexSettings;
   readonly cacheDir: string | undefined;
   readonly grepTimeoutMs: number;
@@ -23,35 +22,13 @@ export interface ToolContextOptions {
   readonly grepTimeoutMs?: number | undefined;
 }
 
-export function createToolContext(root: RepoRoot, options: ToolContextOptions = {}): ToolContext {
+export function createToolContext(workspace: Workspace, options: ToolContextOptions = {}): ToolContext {
   return {
-    root,
+    workspace,
     settings: resolveIndexSettings(options.settings),
     cacheDir: options.cacheDir,
     grepTimeoutMs: options.grepTimeoutMs ?? DEFAULT_GREP_TIMEOUT_MS,
   };
-}
-
-export interface AllowedFile {
-  readonly absolutePath: string;
-  readonly relativePath: string;
-}
-
-/**
- * Resolve um caminho pedido pelo modelo para um arquivo que as ferramentas
- * podem ler: dentro da raiz, não ignorado e sem nome de segredo. A mesma
- * listagem decide o que é indexado, listado, buscado e lido.
- */
-export async function resolveAllowedFile(
-  context: ToolContext,
-  requested: string,
-): Promise<AllowedFile | undefined> {
-  const confined = await confinePath(context.root, requested);
-  if (!confined.ok) return undefined;
-
-  const listing = await listRepoFiles(context.root);
-  if (!listing.files.includes(confined.relativePath)) return undefined;
-  return { absolutePath: confined.absolutePath, relativePath: confined.relativePath };
 }
 
 /**

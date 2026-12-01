@@ -1,7 +1,4 @@
-import { readFile } from "node:fs/promises";
-
-import { decodeText, splitLines } from "../index/text.ts";
-import { resolveAllowedFile } from "./context.ts";
+import { splitLines } from "../workspace/text-file.ts";
 import type { ToolContext } from "./context.ts";
 import { clipLine, OutputBuilder, toolError, unavailablePath } from "./output.ts";
 import type { ToolOutput } from "./output.ts";
@@ -17,22 +14,17 @@ export interface ReadInput {
 
 /** Devolve um intervalo de linhas de um arquivo, cada uma precedida pelo seu número. */
 export async function readTool(context: ToolContext, input: ReadInput): Promise<ToolOutput> {
-  const file = await resolveAllowedFile(context, input.path);
-  if (file === undefined) return unavailablePath(input.path);
-
-  const bytes = await readFile(file.absolutePath).catch(() => undefined);
-  if (bytes === undefined) return unavailablePath(input.path);
-  if (bytes.length > context.settings.maxFileBytes) {
-    return toolError(
-      `O arquivo ${file.relativePath} tem ${bytes.length} bytes e passa do limite de ${context.settings.maxFileBytes}.`,
-    );
+  // O Workspace rejeita o que está fora da raiz, credenciais e arquivos ignorados,
+  // e devolve o texto já com os tokens conhecidos mascarados.
+  const found = await context.workspace.read(input.path, context.settings.maxFileBytes);
+  if (found === "unavailable" || found === "unreadable") return unavailablePath(input.path);
+  if (found === "too_large") {
+    return toolError(`O arquivo passa do limite de ${context.settings.maxFileBytes} bytes.`);
   }
-  const text = decodeText(bytes);
-  if (text === undefined) {
-    return toolError(`O arquivo ${file.relativePath} não é um arquivo de texto UTF-8.`);
-  }
+  if (found === "not_text") return toolError("O arquivo não é um arquivo de texto UTF-8.");
 
-  const lines = splitLines(text);
+  const file = { relativePath: found.path };
+  const lines = splitLines(found.file.text);
   const start = input.start_line ?? 1;
   if (lines.length === 0) return toolError(`O arquivo ${file.relativePath} está vazio.`);
   if (start > lines.length) {
@@ -47,10 +39,8 @@ export async function readTool(context: ToolContext, input: ReadInput): Promise<
   const output = new OutputBuilder();
   let shownEnd = start - 1;
   for (let line = start; line <= end; line += 1) {
-    const added = output.add(`${line} | ${clipLine(lines[line - 1] ?? "")}`, {
-      path: file.relativePath,
-      line,
-    });
+    const shown = clipLine(lines[line - 1] ?? "");
+    const added = output.add(`${line} | ${shown}`, { path: file.relativePath, line, text: shown });
     if (!added) break;
     shownEnd = line;
   }

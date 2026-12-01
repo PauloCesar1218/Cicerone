@@ -6,9 +6,9 @@ import { describe, test } from "node:test";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
 
-import { openRepoRoot } from "../src/repo/confinement.ts";
-import { listRepoFiles } from "../src/repo/files.ts";
-import { isSensitivePath } from "../src/repo/sensitive.ts";
+import { openRepoRoot } from "../src/workspace/confinement.ts";
+import { listRepoFiles } from "../src/workspace/files.ts";
+import { isSensitivePath } from "../src/workspace/sensitive.ts";
 import { makeTempDir, writeTree } from "./helpers.ts";
 
 const execFileAsync = promisify(execFile);

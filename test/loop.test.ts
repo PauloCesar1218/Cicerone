@@ -225,12 +225,32 @@ describe("laço do agente: limite de caracteres por rodada", () => {
       {
         read: (input) => {
           const { file, size } = input as { file: string; size: number };
-          return shown("x".repeat(size), lines(file, 1, 10));
+          // O texto de uma das linhas vem junto, como o servidor MCP o informa.
+          return { ...shown("x".repeat(size), lines(file, 1, 10)), lines: [{ path: file, line: 1, text: `início de ${file}` }] };
         },
       },
       { "a.ts": 10, "b.ts": 10, "c.ts": 10 },
     );
   }
+
+  test("o texto das linhas de um resultado omitido também não entra no livro de evidências", async () => {
+    const model = new ScriptedModel([
+      turn([
+        toolUse("c1", "read", { file: "a.ts", size: 60 }),
+        toolUse("c2", "read", { file: "b.ts", size: 60 }),
+        toolUse("c3", "read", { file: "c.ts", size: 40 }),
+      ]),
+      turn([answer("c4", { abstain: true, claims: [] })]),
+    ]);
+
+    const run = await runAgent({ question: QUESTION, model, tools: sizedTools(), limits: { maxCharsPerRound: 100 } });
+
+    // b.ts foi omitido: nem o intervalo nem o texto dele chegaram ao modelo.
+    assert.deepEqual(run.deliveredText, [
+      { path: "a.ts", line: 1, text: "início de a.ts", varied: false },
+      { path: "c.ts", line: 1, text: "início de c.ts", varied: false },
+    ]);
+  });
 
   test("um resultado entra inteiro ou é omitido, e os seguintes ainda podem caber", async () => {
     const model = new ScriptedModel([
@@ -430,6 +450,52 @@ describe("laço do agente: resposta final", () => {
       run.outcome.discarded.map((claim) => claim.citations.map((citation) => citation.state)),
       [["not_read"]],
     );
+  });
+
+  test("arquivo apagado ou encurtado depois da leitura: a citação é inválida, mas guarda o que foi entregue", async () => {
+    // As ferramentas mostram as linhas 1 a 10 de dois arquivos. Na hora da
+    // conferência, um deles já não existe no disco e o outro tem só 5 linhas.
+    const tools = new FakeTools(
+      {
+        read: (input) => {
+          const { path } = input as { path: string };
+          return shown(`${path}, linhas 1-10 de 10\n...`, lines(path, 1, 10));
+        },
+      },
+      { "src/encurtado.ts": 5 },
+    );
+    const model = new ScriptedModel([
+      turn([toolUse("c1", "read", { path: "src/apagado.ts" }), toolUse("c2", "read", { path: "src/encurtado.ts" })]),
+      turn([
+        answer("c3", {
+          abstain: false,
+          claims: [
+            { text: "Sobre o apagado.", citations: [{ path: "src/apagado.ts", start_line: 2, end_line: 9 }] },
+            { text: "Sobre o encurtado.", citations: [{ path: "src/encurtado.ts", start_line: 3, end_line: 8 }] },
+            { text: "Sobre um nunca lido.", citations: [{ path: "src/fantasma.ts", start_line: 1, end_line: 4 }] },
+          ],
+        }),
+      ]),
+    ]);
+
+    const run = await runAgent({ question: QUESTION, model, tools });
+
+    // Nenhuma citação é verificada: as linhas entregues não tornam válida uma citação inválida.
+    assert.equal(run.outcome.kind, "abstention");
+    assert.deepEqual(
+      run.outcome.discarded.map((claim) => {
+        const citation = claim.citations[0];
+        return [claim.text, citation?.state, citation?.invalidReason, citation?.citedLines, citation?.deliveredLines];
+      }),
+      [
+        ["Sobre o apagado.", "invalid", "file_unavailable", 8, 8],
+        ["Sobre o encurtado.", "invalid", "lines_out_of_range", 6, 6],
+        // Nunca lido e não verificável: a contagem fica sem valor, e não zero.
+        ["Sobre um nunca lido.", "invalid", "file_unavailable", 4, undefined],
+      ],
+    );
+    // O livro de evidências continua dizendo o que chegou ao modelo.
+    assert.deepEqual(run.delivered, [lines("src/apagado.ts", 1, 10), lines("src/encurtado.ts", 1, 10)]);
   });
 
   test("respeita a abstenção declarada pelo modelo", async () => {

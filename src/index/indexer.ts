@@ -1,8 +1,4 @@
-import { lstat, readFile } from "node:fs/promises";
-import path from "node:path";
-
-import type { RepoRoot } from "../repo/confinement.ts";
-import { listRepoFiles } from "../repo/files.ts";
+import type { Workspace } from "../workspace/workspace.ts";
 import { Bm25Builder } from "./bm25.ts";
 import {
   cacheFilePath,
@@ -14,7 +10,7 @@ import {
 import type { IndexCache, IndexedFile } from "./cache.ts";
 import { resolveIndexSettings } from "./settings.ts";
 import type { IndexSettings } from "./settings.ts";
-import { chunkByLines, decodeText, hashContent } from "./text.ts";
+import { chunkByLines } from "./text.ts";
 import { tokenize } from "./tokenize.ts";
 
 export interface IndexOptions {
@@ -32,8 +28,10 @@ export interface IndexReport {
   readonly chunks: number;
   readonly terms: number;
   readonly skipped: {
-    /** Nome indica que o arquivo guarda segredos. */
+    /** Nome indica que o arquivo guarda credenciais. */
     readonly sensitive: number;
+    /** Escondido pelo .ciceroneignore. */
+    readonly ignored: number;
     readonly tooLarge: number;
     /** Binário ou texto que não é UTF-8 válido. */
     readonly notText: number;
@@ -63,7 +61,7 @@ interface Tally {
   selectedFiles: number;
   selectedBytes: number;
   notExamined: number;
-  readonly skipped: { sensitive: number; tooLarge: number; notText: number; unreadable: number };
+  readonly skipped: { sensitive: number; ignored: number; tooLarge: number; notText: number; unreadable: number };
 }
 
 function newTally(): Tally {
@@ -72,24 +70,24 @@ function newTally(): Tally {
     selectedFiles: 0,
     selectedBytes: 0,
     notExamined: 0,
-    skipped: { sensitive: 0, tooLarge: 0, notText: 0, unreadable: 0 },
+    skipped: { sensitive: 0, ignored: 0, tooLarge: 0, notText: 0, unreadable: 0 },
   };
 }
 
 /**
- * Indexa o repositório e grava o índice no cache. Só lê o repositório analisado;
- * a única escrita acontece na pasta de cache, que fica fora dele.
+ * Indexa o repositório e grava o índice no cache. O repositório é lido só pelo
+ * Workspace; a única escrita acontece na pasta de cache, que fica fora dele.
  */
-export async function buildIndex(root: RepoRoot, options: IndexOptions = {}): Promise<IndexReport> {
+export async function buildIndex(workspace: Workspace, options: IndexOptions = {}): Promise<IndexReport> {
   const settings = resolveIndexSettings(options.settings);
   // Resolvido antes de qualquer leitura: com destino de cache inválido, nada é feito.
-  const cacheDirectory = await resolveCacheDirectory(root, options.cacheDir);
+  const cacheDirectory = await resolveCacheDirectory(workspace, options.cacheDir);
 
   const tally = newTally();
   const builder = new Bm25Builder();
   const files: IndexedFile[] = [];
 
-  for await (const selected of selectFiles(root, settings, tally)) {
+  for await (const selected of selectFiles(workspace, settings, tally)) {
     const file = files.length;
     files.push({ path: selected.path, hash: selected.hash });
     for (const chunk of chunkByLines(selected.text, settings.linesPerChunk)) {
@@ -98,7 +96,7 @@ export async function buildIndex(root: RepoRoot, options: IndexOptions = {}): Pr
   }
 
   const index = builder.build();
-  const cacheFile = await saveCache(cacheDirectory, root, {
+  const cacheFile = await saveCache(cacheDirectory, workspace, {
     createdAt: new Date().toISOString(),
     settings,
     files,
@@ -115,18 +113,18 @@ export async function buildIndex(root: RepoRoot, options: IndexOptions = {}): Pr
  * conteúdo de cada um, tem de ser idêntica à que foi indexada. Qualquer
  * diferença faz o índice ser refeito.
  */
-export async function ensureIndex(root: RepoRoot, options: IndexOptions = {}): Promise<EnsuredIndex> {
+export async function ensureIndex(workspace: Workspace, options: IndexOptions = {}): Promise<EnsuredIndex> {
   const settings = resolveIndexSettings(options.settings);
-  const cacheDirectory = await resolveCacheDirectory(root, options.cacheDir);
+  const cacheDirectory = await resolveCacheDirectory(workspace, options.cacheDir);
 
-  const cache = await loadUsableCache(cacheDirectory, root);
+  const cache = await loadUsableCache(cacheDirectory, workspace);
   if (cache !== undefined && sameSettings(cache.settings, settings)) {
     const tally = newTally();
     let matched = 0;
     let unchanged = true;
 
     // A validação escolhe os arquivos com a mesma função usada para indexar.
-    for await (const selected of selectFiles(root, settings, tally)) {
+    for await (const selected of selectFiles(workspace, settings, tally)) {
       const indexed = cache.files[matched];
       if (indexed === undefined || indexed.path !== selected.path || indexed.hash !== selected.hash) {
         unchanged = false;
@@ -149,22 +147,24 @@ export async function ensureIndex(root: RepoRoot, options: IndexOptions = {}): P
     }
   }
 
-  return { reused: false, report: await buildIndex(root, options) };
+  return { reused: false, report: await buildIndex(workspace, options) };
 }
 
 /**
- * Percorre os arquivos do repositório e entrega, um a um, os que entram no
+ * Percorre os arquivos do Workspace e entrega, um a um, os que entram no
  * índice: arquivos comuns, de texto, dentro dos limites. É a única definição
  * de "o que é indexado", usada tanto para indexar quanto para validar o cache.
+ * O texto entregue já vem do Workspace com os tokens conhecidos mascarados.
  */
 async function* selectFiles(
-  root: RepoRoot,
+  workspace: Workspace,
   settings: IndexSettings,
   tally: Tally,
 ): AsyncGenerator<SelectedFile> {
-  const listing = await listRepoFiles(root);
+  const listing = await workspace.list();
   tally.listedBy = listing.listedBy;
-  tally.skipped.sensitive = listing.sensitiveSkipped;
+  tally.skipped.sensitive = listing.skipped.credentials;
+  tally.skipped.ignored = listing.skipped.ignored;
 
   for (const [position, relativePath] of listing.files.entries()) {
     if (tally.selectedFiles >= settings.maxFiles) {
@@ -172,48 +172,34 @@ async function* selectFiles(
       return;
     }
 
-    const absolutePath = path.join(root.absolutePath, relativePath);
-    const info = await lstat(absolutePath).catch(() => undefined);
-    if (info === undefined || !info.isFile()) {
+    const file = await workspace.readListed(relativePath, settings.maxFileBytes);
+    if (file === "unreadable") {
       tally.skipped.unreadable += 1;
       continue;
     }
-    if (info.size > settings.maxFileBytes) {
+    if (file === "too_large") {
       tally.skipped.tooLarge += 1;
       continue;
     }
-
-    const bytes = await readFile(absolutePath).catch(() => undefined);
-    if (bytes === undefined) {
-      tally.skipped.unreadable += 1;
-      continue;
-    }
-    // O arquivo pode ter crescido entre a consulta do tamanho e a leitura.
-    if (bytes.length > settings.maxFileBytes) {
-      tally.skipped.tooLarge += 1;
-      continue;
-    }
-
-    const text = decodeText(bytes);
-    if (text === undefined) {
+    if (file === "not_text") {
       tally.skipped.notText += 1;
       continue;
     }
-    if (tally.selectedBytes + bytes.length > settings.maxTotalBytes) {
+    if (tally.selectedBytes + file.bytes > settings.maxTotalBytes) {
       tally.notExamined = listing.files.length - position;
       return;
     }
 
     tally.selectedFiles += 1;
-    tally.selectedBytes += bytes.length;
-    yield { path: relativePath, text, hash: hashContent(bytes) };
+    tally.selectedBytes += file.bytes;
+    yield { path: relativePath, text: file.text, hash: file.hash };
   }
 }
 
 /** Índice gravado, ou `undefined` se ele não existe ou não pode ser usado. */
-async function loadUsableCache(cacheDirectory: string, root: RepoRoot): Promise<IndexCache | undefined> {
+async function loadUsableCache(cacheDirectory: string, workspace: Workspace): Promise<IndexCache | undefined> {
   try {
-    return await loadCache(cacheDirectory, root);
+    return await loadCache(cacheDirectory, workspace);
   } catch (error) {
     if (error instanceof IndexUnavailableError) return undefined;
     throw error;

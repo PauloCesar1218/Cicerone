@@ -25,7 +25,7 @@ export async function searchTool(context: ToolContext, input: SearchInput): Prom
 
   let outcome;
   try {
-    outcome = await searchIndex(context.root, input.query, {
+    outcome = await searchIndex(context.workspace, input.query, {
       limit: input.limit ?? DEFAULT_SEARCH_TOOL_LIMIT,
       cacheDir: context.cacheDir,
     });
@@ -41,7 +41,13 @@ export async function searchTool(context: ToolContext, input: SearchInput): Prom
 
   if (outcome.hits.length === 0) {
     const text = `Nenhum trecho encontrado para "${input.query}".`;
-    return { text: staleNote === undefined ? text : `${text}\n${staleNote}`, evidence: [], isError: false };
+    return {
+      text: staleNote === undefined ? text : `${text}\n${staleNote}`,
+      evidence: [],
+      lines: [],
+      isError: false,
+      hits: [],
+    };
   }
 
   const terms = new Set(outcome.queryTerms);
@@ -49,7 +55,11 @@ export async function searchTool(context: ToolContext, input: SearchInput): Prom
   for (const hit of outcome.hits) {
     if (!output.add(`${hit.path}:${hit.startLine}-${hit.endLine}  (pontuação ${hit.score.toFixed(2)})`)) break;
     for (const match of matchingLines(hit, terms, PREVIEW_LINES)) {
-      output.add(`    ${match.line} | ${clipLine(match.text.trim())}`, { path: hit.path, line: match.line });
+      // O mesmo texto que a leitura e o grep mostram para a mesma linha. Assim,
+      // duas versões de uma linha no livro de evidências só aparecem se o
+      // arquivo mudou entre uma entrega e outra.
+      const shown = clipLine(match.text);
+      output.add(`    ${match.line} | ${shown}`, { path: hit.path, line: match.line, text: shown });
     }
   }
 
@@ -57,5 +67,13 @@ export async function searchTool(context: ToolContext, input: SearchInput): Prom
     output.full ? "A lista foi cortada por tamanho. Use uma consulta mais específica." : undefined,
     staleNote,
   ].filter((note) => note !== undefined);
-  return output.build(notes.length > 0 ? notes.join(" ") : undefined);
+  return {
+    ...output.build(notes.length > 0 ? notes.join(" ") : undefined),
+    hits: outcome.hits.map((hit) => ({
+      path: hit.path,
+      startLine: hit.startLine,
+      endLine: hit.endLine,
+      score: hit.score,
+    })),
+  };
 }

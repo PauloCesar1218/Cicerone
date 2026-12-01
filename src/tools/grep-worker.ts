@@ -1,17 +1,16 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 
-import { decodeText, splitLines } from "../index/text.ts";
+import { readTextFileSync, splitLines } from "../workspace/text-file.ts";
 
 // Este arquivo roda em uma thread separada. A expressão regular vem do modelo
 // e pode travar o motor de expressões regulares; por isso quem chama encerra
 // esta thread quando o tempo acaba, e o servidor continua respondendo.
 
 export interface GrepJob {
-  readonly rootPath: string;
-  /** Caminhos relativos já filtrados por quem chama. */
-  readonly files: readonly string[];
+  /** Raiz real do repositório: a thread só lê arquivos que estão dentro dela. */
+  readonly root: string;
+  /** Arquivos listados pelo Workspace, já filtrados por quem chama. */
+  readonly files: readonly { readonly path: string; readonly absolutePath: string }[];
   readonly pattern: string;
   readonly flags: string;
   readonly maxFileBytes: number;
@@ -35,20 +34,14 @@ function search(job: GrepJob): GrepResult {
   const matches: GrepMatch[] = [];
 
   for (const file of job.files) {
-    let bytes: Uint8Array;
-    try {
-      bytes = readFileSync(path.join(job.rootPath, file));
-    } catch {
-      continue;
-    }
-    if (bytes.length > job.maxFileBytes) continue;
-    const text = decodeText(bytes);
-    if (text === undefined) continue;
+    // Mesma leitura do Workspace: a busca roda sobre o texto já mascarado.
+    const content = readTextFileSync(job.root, file.absolutePath, job.maxFileBytes);
+    if (typeof content === "string") continue;
 
-    for (const [index, line] of splitLines(text).entries()) {
+    for (const [index, line] of splitLines(content.text).entries()) {
       if (!expression.test(line)) continue;
       if (matches.length >= job.maxMatches) return { matches, more: true };
-      matches.push({ path: file, line: index + 1, text: line });
+      matches.push({ path: file.path, line: index + 1, text: line });
     }
   }
   return { matches, more: false };

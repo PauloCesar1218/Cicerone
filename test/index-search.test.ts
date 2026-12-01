@@ -8,9 +8,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { IndexUnavailableError } from "../src/index/cache.ts";
 import { buildIndex, ensureIndex } from "../src/index/indexer.ts";
 import { searchIndex } from "../src/index/search.ts";
-import { hashContent } from "../src/index/text.ts";
-import { openRepoRoot } from "../src/repo/confinement.ts";
-import type { RepoRoot } from "../src/repo/confinement.ts";
+import { hashContent } from "../src/workspace/text-file.ts";
+import { Workspace } from "../src/workspace/workspace.ts";
 import { makeTempDir, numberedLines, snapshot, writeTree } from "./helpers.ts";
 
 const PAGAMENTO = numberedLines(60, {
@@ -20,7 +19,7 @@ const USUARIO = numberedLines(10, { 3: "export interface Usuario { nome: string 
 
 interface Fixture {
   readonly base: string;
-  readonly root: RepoRoot;
+  readonly root: Workspace;
   /** Pasta de cache fora do repositório, usada em todas as chamadas do teste. */
   readonly cacheDir: string;
 }
@@ -42,7 +41,7 @@ async function setup(t: TestContext): Promise<Fixture> {
     "grande.txt": `${"palavra ".repeat(1000)}\n`,
     ".env": "SENHA_SUPERSECRETA=abc123\n",
   });
-  return { base, root: await openRepoRoot(repo), cacheDir: path.join(base, "cache") };
+  return { base, root: await Workspace.open(repo), cacheDir: path.join(base, "cache") };
 }
 
 /** Limite de tamanho que deixa `grande.txt` (8001 bytes) de fora e os demais dentro. */
@@ -56,19 +55,19 @@ describe("buildIndex", () => {
     assert.equal(report.listedBy, "walk");
     assert.equal(report.indexedFiles, 3);
     assert.equal(report.chunks, 4);
-    assert.deepEqual(report.skipped, { sensitive: 1, tooLarge: 1, notText: 1, unreadable: 0 });
+    assert.deepEqual(report.skipped, { sensitive: 1, ignored: 0, tooLarge: 1, notText: 1, unreadable: 0 });
     assert.equal(report.notExamined, 0);
     assert.ok(report.cacheFile.startsWith(path.join(base, "cache") + path.sep));
   });
 
   test("não altera nada no repositório analisado", async (t) => {
     const { root, cacheDir } = await setup(t);
-    const before = await snapshot(root.absolutePath);
+    const before = await snapshot(root.root);
 
     await buildIndex(root, { cacheDir });
     await searchIndex(root, "calcularJurosCompostos", { cacheDir });
 
-    assert.deepEqual(await snapshot(root.absolutePath), before);
+    assert.deepEqual(await snapshot(root.root), before);
   });
 
   test("para no limite de quantidade de arquivos e informa quantos não examinou", async (t) => {
@@ -94,13 +93,13 @@ describe("buildIndex", () => {
 
   test("recusa cache dentro do repositório sem criar nada nele", async (t) => {
     const { root } = await setup(t);
-    const before = await snapshot(root.absolutePath);
+    const before = await snapshot(root.root);
 
     await assert.rejects(
-      buildIndex(root, { cacheDir: path.join(root.absolutePath, ".cache") }),
+      buildIndex(root, { cacheDir: path.join(root.root, ".cache") }),
       /dentro do repositório analisado/,
     );
-    assert.deepEqual(await snapshot(root.absolutePath), before);
+    assert.deepEqual(await snapshot(root.root), before);
   });
 
   test("recusa configuração inválida", async (t) => {
@@ -138,7 +137,7 @@ describe("ensureIndex", () => {
   test("refaz quando o conteúdo muda, mesmo com o mesmo tamanho e a mesma data", async (t) => {
     const fixture = await setup(t);
     const { root, cacheDir } = fixture;
-    const file = path.join(root.absolutePath, "src", "usuario.ts");
+    const file = path.join(root.root, "src", "usuario.ts");
     // Data em segundo inteiro, para poder ser restaurada exatamente depois da alteração.
     const fixedDate = new Date("2026-01-01T00:00:00Z");
     await utimes(file, fixedDate, fixedDate);
@@ -163,7 +162,7 @@ describe("ensureIndex", () => {
   test("refaz quando um arquivo é criado", async (t) => {
     const { root, cacheDir } = await setup(t);
     await ensureIndex(root, { cacheDir });
-    await writeFile(path.join(root.absolutePath, "src", "novo.ts"), "export const novidade = 1;\n");
+    await writeFile(path.join(root.root, "src", "novo.ts"), "export const novidade = 1;\n");
 
     const result = await ensureIndex(root, { cacheDir });
 
@@ -174,7 +173,7 @@ describe("ensureIndex", () => {
   test("refaz quando um arquivo é renomeado sem mudar de conteúdo", async (t) => {
     const { root, cacheDir } = await setup(t);
     await ensureIndex(root, { cacheDir });
-    await rename(path.join(root.absolutePath, "src", "usuario.ts"), path.join(root.absolutePath, "src", "usuaria.ts"));
+    await rename(path.join(root.root, "src", "usuario.ts"), path.join(root.root, "src", "usuaria.ts"));
 
     const result = await ensureIndex(root, { cacheDir });
 
@@ -185,7 +184,7 @@ describe("ensureIndex", () => {
   test("refaz quando um arquivo é apagado", async (t) => {
     const { root, cacheDir } = await setup(t);
     await ensureIndex(root, { cacheDir });
-    await rm(path.join(root.absolutePath, "src", "usuario.ts"));
+    await rm(path.join(root.root, "src", "usuario.ts"));
 
     const result = await ensureIndex(root, { cacheDir });
 
@@ -227,8 +226,8 @@ describe("ensureIndex", () => {
     const firstIndexedAt = await indexedAt(fixture);
     await tick();
 
-    await writeFile(path.join(root.absolutePath, ".env"), "SENHA_SUPERSECRETA=outra\n");
-    await writeFile(path.join(root.absolutePath, "imagem.bin"), new Uint8Array([0x00, 0x01, 0x02]));
+    await writeFile(path.join(root.root, ".env"), "SENHA_SUPERSECRETA=outra\n");
+    await writeFile(path.join(root.root, "imagem.bin"), new Uint8Array([0x00, 0x01, 0x02]));
     const result = await ensureIndex(root, { cacheDir });
 
     assert.equal(result.reused, true);
@@ -237,12 +236,12 @@ describe("ensureIndex", () => {
 
   test("não altera nada no repositório, nem ao criar nem ao validar", async (t) => {
     const { root, cacheDir } = await setup(t);
-    const before = await snapshot(root.absolutePath);
+    const before = await snapshot(root.root);
 
     await ensureIndex(root, { cacheDir });
     await ensureIndex(root, { cacheDir });
 
-    assert.deepEqual(await snapshot(root.absolutePath), before);
+    assert.deepEqual(await snapshot(root.root), before);
   });
 });
 
@@ -307,7 +306,7 @@ describe("searchIndex", () => {
   test("omite e avisa sobre arquivo alterado depois da indexação", async (t) => {
     const { root, cacheDir } = await setup(t);
     await buildIndex(root, { cacheDir });
-    await appendFile(path.join(root.absolutePath, "src", "pagamento.ts"), "// alteração\n");
+    await appendFile(path.join(root.root, "src", "pagamento.ts"), "// alteração\n");
 
     const outcome = await searchIndex(root, "calcularJurosCompostos", { cacheDir });
 
@@ -318,7 +317,7 @@ describe("searchIndex", () => {
   test("omite e avisa sobre arquivo apagado depois da indexação", async (t) => {
     const { root, cacheDir } = await setup(t);
     await buildIndex(root, { cacheDir });
-    await rm(path.join(root.absolutePath, "src", "usuario.ts"));
+    await rm(path.join(root.root, "src", "usuario.ts"));
 
     const outcome = await searchIndex(root, "Usuario", { cacheDir });
 

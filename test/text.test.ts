@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { chunkByLines, decodeText, splitLines } from "../src/index/text.ts";
+import { chunkByLines } from "../src/index/text.ts";
+import { decodeText, splitLines } from "../src/workspace/text-file.ts";
 
 describe("chunkByLines", () => {
   test("numera as linhas a partir de 1 e fecha o último trecho parcial", () => {

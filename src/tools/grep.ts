@@ -1,6 +1,5 @@
 import { Worker } from "node:worker_threads";
 
-import { listRepoFiles } from "../repo/files.ts";
 import { filesUnder, normalizeDirectory } from "./context.ts";
 import type { ToolContext } from "./context.ts";
 import type { GrepJob, GrepResult } from "./grep-worker.ts";
@@ -36,14 +35,15 @@ export async function grepTool(context: ToolContext, input: GrepInput): Promise<
 
   const scope = normalizeDirectory(input.path);
   if (scope === undefined) return unavailablePath(input.path ?? ".");
-  const listing = await listRepoFiles(context.root);
+  const listing = await context.workspace.list();
   const files = filesUnder(listing.files, scope);
   if (files.length === 0) return unavailablePath(input.path ?? ".");
 
   const outcome = await runSearch(
     {
-      rootPath: context.root.absolutePath,
-      files,
+      root: context.workspace.root,
+      // A thread de busca recebe só arquivos que o Workspace listou.
+      files: files.map((file) => ({ path: file, absolutePath: context.workspace.absolutePathOfListed(file) })),
       pattern: input.pattern,
       flags,
       maxFileBytes: context.settings.maxFileBytes,
@@ -60,14 +60,16 @@ export async function grepTool(context: ToolContext, input: GrepInput): Promise<
   }
   if (outcome === "failed") return toolError("A busca falhou ao ler os arquivos.");
   if (outcome.matches.length === 0) {
-    return { text: `Nenhuma linha encontrada para /${input.pattern}/.`, evidence: [], isError: false };
+    return { text: `Nenhuma linha encontrada para /${input.pattern}/.`, evidence: [], lines: [], isError: false };
   }
 
   const output = new OutputBuilder();
   for (const match of outcome.matches) {
-    const added = output.add(`${match.path}:${match.line}: ${clipLine(match.text)}`, {
+    const shown = clipLine(match.text);
+    const added = output.add(`${match.path}:${match.line}: ${shown}`, {
       path: match.path,
       line: match.line,
+      text: shown,
     });
     if (!added) break;
   }
